@@ -17,8 +17,8 @@ import birdcalledge
 results_dir = Path(__file__).parent.parent / 'data'
 dataset_path = results_dir / 'dataset_split.h5'
 
-input_file = results_dir / 'accelerate_time_deployment_synnetqatv2_QAT_from_2000_epoch_2000.npz'
-dt = 0.001
+input_file = results_dir / 'accelerate_time_deployment_synnetqatv3_from_checkpoint_2000_epoch_1500.npz'
+dt = 0.005
 t_start_eval = 1.0  # ignore first second (pre-stimulus)
 
 y_true_test, species_test = birdcalledge.datastructure.load_test_labels(dataset_path)

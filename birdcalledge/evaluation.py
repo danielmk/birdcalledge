@@ -38,7 +38,7 @@ def confusion_metrics_over_thresholds(output, y_true, eval_start_idx=0):
 
     for thr_idx in range(output.shape[0]):
         spikes = output[thr_idx]
-        y_pred = np.any(spikes[:, eval_start_idx:, 0] == 1, axis=1)
+        y_pred = np.any(spikes[:, eval_start_idx:, 0] > 0, axis=1)
         rates = confusion_rates(y_true, y_pred)
         for k in CONFUSION_KEYS:
             metrics[k].append(rates[k])

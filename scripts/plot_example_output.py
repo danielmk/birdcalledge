@@ -51,7 +51,7 @@ t_stop=2.504
 # MODEL + OPTIMIZER (must match original training!)
 # ---------------------------------------------------------------------
 
-net = birdcalledge.nets.synnetqatv1(output='spikes')
+net = birdcalledge.nets.synnetqatv2(output='spikes')
 
 ckpt_dir = Path(r"C:\Users\Daniel\repos\xylo\scripts\results\checkpoints")
 

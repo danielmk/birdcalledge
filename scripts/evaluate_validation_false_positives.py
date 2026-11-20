@@ -21,6 +21,7 @@ test-set figures.
 """
 
 import argparse
+import platform
 from pathlib import Path
 
 import numpy as np
@@ -36,17 +37,49 @@ plt.rcParams['font.family'] = 'Arial'
 results_dir = Path(__file__).parent.parent / 'data'
 
 INPUT_FILE = results_dir / ('accelerate_time_deployment_'
-                            'synnetqatv2_replicate_from_checkpoint_2000_epoch_2000_validation.npz')
+                            'synnetqatv3_from_checkpoint_2000_epoch_1500_validation.npz')
 
 TARGET_SPECIES = 'Ruddy Kingfisher'
 GROUP_NAME = 'validation'
 DT = 0.005
 READOUT_CHANNEL = 0
 
+# the deployment file records where the dataset sat on the machine that ran it,
+# which is not where it sits when the analysis happens elsewhere
+if platform.system() == "Windows":
+    DATASET = Path(r"\\bucket.oist.jp\bucket\FukaiU\danielmk\okeon\dataset_validation.h5")
+else:
+    DATASET = Path("/bucket/FukaiU/danielmk/okeon/dataset_validation.h5")
 
-def fired(output, eval_start_idx):
-    """True where the readout spiked at least once in the evaluation window."""
-    return np.any(output[:, eval_start_idx:, READOUT_CHANNEL] > 0, axis=1)
+
+def resolve_dataset(explicit, recorded):
+    """Where the labels actually are on this machine."""
+    if explicit is not None:
+        return explicit
+
+    if recorded is not None and recorded.exists():
+        return recorded
+
+    if DATASET.exists():
+        if recorded is not None:
+            print(f"{recorded} not on this machine, using {DATASET}", flush=True)
+        return DATASET
+
+    raise FileNotFoundError(
+        f"cannot find the validation dataset. Tried the path recorded in the "
+        f"deployment file ({recorded}) and {DATASET}. Pass --dataset.")
+
+
+def fired(output, eval_start_idx, min_spikes=1):
+    """True where the readout spiked at least min_spikes times in the window.
+
+    min_spikes=1 is the rule used for the test set, where a single spike counts
+    as a detection. Raising it trades sensitivity for specificity and can be
+    swept offline, the deployment output does not have to be recorded again.
+    """
+    counts = output[:, eval_start_idx:, READOUT_CHANNEL].sum(axis=1)
+
+    return counts >= min_spikes
 
 
 def per_species_rates(species, y_pred):
@@ -61,7 +94,8 @@ def per_species_rates(species, y_pred):
     return np.array(names), np.array(rates), np.array(counts)
 
 
-def plot_false_positives(names, rates, counts, overall_fpr, target_rate, out_stem):
+def plot_false_positives(names, rates, counts, overall_fpr, target_rate, out_stem,
+                         min_spikes=1):
     order = np.argsort(rates)[::-1]
     names, rates, counts = names[order], rates[order], counts[order]
 
@@ -78,6 +112,7 @@ def plot_false_positives(names, rates, counts, overall_fpr, target_rate, out_ste
     ax.set_yticklabels(labels, fontsize=9)
     ax.invert_yaxis()
     ax.set_xlabel('Samples that triggered the readout (%)')
+    ax.set_title(f'detection = {min_spikes}+ readout spike(s)', fontsize=11)
     x_max = max(100 * rates.max(), 100 * target_rate) * 1.15 + 1
     ax.set_xlim(0, x_max)
 
@@ -103,30 +138,54 @@ def main():
     parser.add_argument("--dataset", type=Path, default=None,
                         help="default: the dataset recorded in the deployment file")
     parser.add_argument("--threshold-index", type=int, default=0)
+    parser.add_argument("--min-spikes", type=int, default=1,
+                        help="readout spikes needed to count as a detection (default 1)")
+    parser.add_argument("--sweep-spikes", type=int, nargs="+", default=None,
+                        help="report FP rate and target TPR for each of these "
+                             "spike counts and exit, without writing a figure")
     args = parser.parse_args()
 
     data = np.load(args.input_file, allow_pickle=True)
     output = np.asarray(data['output'])[args.threshold_index]
     threshold = np.asarray(data['thresholds'])[args.threshold_index]
 
-    dataset = args.dataset or Path(str(data['dataset']))
+    recorded = Path(str(data['dataset'])) if 'dataset' in data else None
+    dataset = resolve_dataset(args.dataset, recorded)
     group_name = str(data['group_name']) if 'group_name' in data else GROUP_NAME
 
     y_true, species = birdcalledge.datastructure.load_test_labels(
         dataset, target_species=TARGET_SPECIES, group_name=group_name)
 
-    # a --limit run deploys only the first samples of the set
+    # a --limit run deploys only the first samples of the set, anything else
+    # means the labels do not belong to this deployment
     n = len(output)
+    if n > len(y_true):
+        raise ValueError(f"{n} deployed samples but only {len(y_true)} in {dataset.name}")
+    if n < len(y_true):
+        print(f"note: {n} of {len(y_true)} samples deployed", flush=True)
+
     y_true, species = y_true[:n], species[:n]
 
-    y_pred = fired(output, 0)
-    y_pred_late = fired(output, int(1.0 / DT))
-
     target = species == TARGET_SPECIES
+
+    if args.sweep_spikes:
+        print(f"{n} samples at threshold {threshold}, {group_name} of {dataset.name}")
+        print("  spikes   FP rate   target TPR")
+        for min_spikes in args.sweep_spikes:
+            swept = fired(output, 0, min_spikes)
+            print("  %6d   %6.2f%%   %6.2f%%"
+                  % (min_spikes, 100 * np.mean(swept[~target]),
+                     100 * np.mean(swept[target])))
+        return
+
+    y_pred = fired(output, 0, args.min_spikes)
+    y_pred_late = fired(output, int(1.0 / DT), args.min_spikes)
+
     overall_fpr = float(np.mean(y_pred[~target]))
     target_rate = float(np.mean(y_pred[target]))
 
-    print(f"{n} samples at threshold {threshold}, {group_name} of {dataset.name}")
+    print(f"{n} samples at threshold {threshold}, {group_name} of {dataset.name}, "
+          f"detection = {args.min_spikes}+ readout spike(s)")
     print(f"  full window   : FP rate {100 * overall_fpr:5.2f}%   "
           f"target TPR {100 * target_rate:5.2f}%")
     print(f"  from 1 s on   : FP rate {100 * np.mean(y_pred_late[~target]):5.2f}%   "
@@ -150,12 +209,17 @@ def main():
             break
 
     out_stem = args.input_file.stem.replace('accelerate_time_deployment_', 'false_positives_')
+    if args.min_spikes != 1:
+        out_stem += f'_min{args.min_spikes}'  # keep the settings side by side
+
     np.savez(results_dir / f'{out_stem}.npz',
              species=names, fp_rate=species_rates, n_samples=counts,
              y_pred=y_pred, y_pred_late=y_pred_late, y_true=y_true,
-             threshold=threshold, overall_fpr=overall_fpr, target_tpr=target_rate)
+             threshold=threshold, overall_fpr=overall_fpr, target_tpr=target_rate,
+             min_spikes=args.min_spikes)
 
-    plot_false_positives(names, species_rates, counts, overall_fpr, target_rate, out_stem)
+    plot_false_positives(names, species_rates, counts, overall_fpr, target_rate,
+                         out_stem, args.min_spikes)
     print(f"\nwrote {results_dir / out_stem}.pdf / .png / .npz")
 
     plt.show()

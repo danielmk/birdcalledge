@@ -40,7 +40,6 @@ test = dst.root.test
 
 """HYPERPARAMETERS"""
 t_stop=2.504
-batch_size=64
 
 # ---------------------------------------------------------------------
 # MODEL + OPTIMIZER (must match original training!)

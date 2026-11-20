@@ -94,7 +94,7 @@ for thr in threshold_grid:
         output_test.append(curr_output)
     output_test = np.array(output_test)
 
-    y_pred = np.any(output_test[:, int(1.0 / net.dt):, 0] == 1, axis=1)
+    y_pred = np.any(output_test[:, int(1.0 / net.dt):, 0] > 0, axis=1)
 
     test_rates = birdcalledge.evaluation.confusion_rates(y_true_test, y_pred)
 

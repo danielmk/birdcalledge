@@ -23,9 +23,9 @@ t_stop=2.504
 n_train=500
 results_dir = Path(__file__).parent.parent / 'data'
 ckpt_dir = results_dir / "checkpoints"
-checkpoint_prefix = 'synnetqatv2_pretraining_'
+checkpoint_prefix = 'synnetqatv2_replicate_'
 threshold_grid = np.arange(0.5, 1.55, 0.1)
-test_net = birdcalledge.nets.synnetqatv1
+test_net = birdcalledge.nets.synnetqatv2
 QAT_ENABLED = False
 
 """VERIFY HYPERPARAMETERS AND NETWORK"""
@@ -86,7 +86,7 @@ def predict_events_from_net(net, rasters):
     output, _, _ = net(rasters, record=False)
 
     return torch.any(
-        output[:, int(1.0 / net.dt):, 0] == 1,
+        output[:, int(1.0 / net.dt):, 0] > 0,
         axis=1
     ).cpu().numpy()
 
