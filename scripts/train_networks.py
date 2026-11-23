@@ -12,6 +12,11 @@ Past experiments (checkpoints in data/checkpoints/):
                                        note: first linear weight halved before training
   synnetqatv3_from_checkpoint_2000 -- synnetqatv3, Adam lr=1e-4, QAT warmup=50, grad_clip=1.0,
                                        loaded from synnetqatv3_pretraining_checkpoint_epoch_2000.pt
+  synnetqatv8_pretraining          -- synnetqatv8 (same net as v3), AdamW lr=1e-4 wd=1e-6,
+                                       2001 epochs, dataset_split_negatives.h5, MSE loss,
+                                       uniform draw over the negatives. Loss behaved like
+                                       every other run; the species negatives were ~1% of
+                                       each batch, so the false positives did not move.
 """
 
 import birdcalledge
@@ -179,19 +184,43 @@ CONFIG = TrainingConfig(
 train(CONFIG)
 """
 
+# Context-matched negatives and a loss that scores a sample the way the deployment
+# rule does. Needs two things built first:
+#
+#   python scripts/process_context_negatives.py
+#   python scripts/process_context_negatives.py \
+#       --append-to data/dataset_split_negatives.h5 \
+#       --out-split data/dataset_split_context.h5
+#   python scripts/process_species_weights.py --fp-exponent 2 \
+#       --false-positives data/false_positives_synnetqatv3_from_checkpoint_2000_epoch_1500_validation.npz \
+#       --boost "Large Brown Cicada=6" "Black Giant Cicada=3"
+#
+# Warm started from the deployed network rather than from scratch: v8 is the same
+# architecture as v3, so the kingfisher sensitivity already in that checkpoint is
+# kept instead of being relearned. Redo QAT from whatever this produces.
 CONFIG = TrainingConfig(
-    run_name        = 'synnetqatv8_pretraining',
+    run_name        = 'synnetqatv9_context_ranking',
     net_fn          = birdcalledge.nets.synnetqatv8,
-    dataset_path    = 'dataset_split_negatives.h5',
+    dataset_path    = 'dataset_split_context.h5',
+    checkpoint_path = 'synnetqatv3_from_checkpoint_2000_epoch_1500.pt',
     batch_size      = 1024,
-    checkpoint_path = None,
     optimizer       = 'AdamW',
     weight_decay    = 1e-6,
     lr              = 1e-4,
     qat_enabled     = False,
-    grad_clip       = None,
+    grad_clip       = 1.0,
     checkpoint_every= 250,
-    lr_scheduler='cosine',
+    lr_scheduler    = 'cosine',
+
+    loss            = 'ranking',
+    score_threshold = 1.0,   # THRESHOLDS in deploy_accelerated_mode_validation.py
+    margin          = 0.3,
+    pos_window      = 0.5,   # the call has to be detected within 0.5 s of its onset
+    pos_pool_k      = 10,
+    mse_weight      = 0.1,   # anchors the readout scale for QAT
+
+    negative_mix    = {'noise': 0.2, 'context': 0.3, 'species': 0.5},
+    species_weights = 'species_weights.json',
 )
 
 train(CONFIG)

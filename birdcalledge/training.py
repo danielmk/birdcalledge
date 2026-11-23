@@ -4,6 +4,9 @@ Created on Wed Apr 29 11:05:40 2026
 
 @author: Daniel
 """
+import collections
+import json
+
 import numpy as np
 import torch
 from rockpool.timeseries import TSEvent
@@ -19,6 +22,10 @@ _LOSS_DIR = _DATA_DIR / 'loss'
 _DATASET_PATH = _DATA_DIR / 'dataset_split.h5'
 
 TARGET_SPECIES = 'Ruddy Kingfisher'
+
+# the three kinds of negative, told apart by the species string
+NOISE_SPECIES = 'None'              # background windows, process_noise_extraction.py
+CONTEXT_SPECIES = 'Context noise'   # process_context_negatives.py
 
 
 def is_target(species, target_species=TARGET_SPECIES):
@@ -58,6 +65,29 @@ class TrainingConfig:
                                          # dataset_split_negatives.h5 to train against the
                                          # multi-species negatives
 
+    # ---- loss -------------------------------------------------------------
+    # 'mse' is the original membrane-potential regression and the default, so every
+    # earlier run reproduces unchanged. 'margin' and 'ranking' score a sample the way
+    # the deployment rule does, by pooling the readout over time, and then push that
+    # one number across the readout threshold.
+    loss: str = 'mse'               # 'mse', 'margin' or 'ranking'
+    score_threshold: float = 1.0    # theta: the readout threshold used at deployment
+    margin: float = 0.3             # hinge margin either side of theta
+    pos_window: float = 0.5         # seconds after onset a positive may score in
+    pos_pool_k: int = 10            # timesteps averaged for the positive score
+    neg_weight: float = 1.0         # weight of the negative hinge
+    rank_weight: float = 1.0        # weight of the pairwise term ('ranking' only)
+    mse_weight: float = 0.1         # the original MSE, kept as a scale anchor for QAT
+
+    # ---- negative sampling ------------------------------------------------
+    # None keeps the original single uniform draw over every negative. A dict such as
+    # {'noise': 0.25, 'context': 0.25, 'species': 0.5} splits the negative half of the
+    # batch between background, context-matched and species negatives; empty strata
+    # are dropped and the rest renormalised.
+    negative_mix: Optional[dict] = None
+    species_weights: Optional[str] = None  # filename in data/, from process_species_weights.py
+    context_species: str = CONTEXT_SPECIES
+
     def to_dict(self):
         d = {k: v for k, v in self.__dict__.items()}
         d['net_fn'] = self.net_fn.__name__
@@ -84,6 +114,25 @@ def train(cfg: TrainingConfig):
     print(f"{dataset_path.name}: {len(signal_idx)} signal, {len(noise_idx)} noise "
           f"({np.sum(~is_target(species) & (species != 'None'))} species negatives)",
           flush=True)
+
+    if cfg.negative_mix is None:
+        strata, mix = {'all': noise_idx}, {'all': 1.0}
+    else:
+        strata = negative_strata(species, cfg.context_species)
+        mix = dict(cfg.negative_mix)
+
+    neg_p = {}
+    if cfg.species_weights is not None:
+        if cfg.negative_mix is None:
+            raise ValueError("species_weights needs negative_mix, so the weights apply "
+                             "to the species stratum and not to the background windows")
+        weights = load_species_weights(_DATA_DIR / cfg.species_weights)
+        neg_p['species'] = species_sampling_weights(species, strata['species'], weights)
+
+    for name, count in plan_negative_counts(cfg.batch_size // 2, strata, mix).items():
+        print(f"  negatives '{name}': {len(strata[name])} available, {count} per batch"
+              f"{', prevalence weighted' if neg_p.get(name) is not None else ''}",
+              flush=True)
 
     net = cfg.net_fn(output='vmem')
 
@@ -126,6 +175,10 @@ def train(cfg: TrainingConfig):
 
     loss_fun = torch.nn.MSELoss().to(device=device)
 
+    all_is_pos = torch.from_numpy(is_target(species)).to(device)
+    onset_idx = int(1 / net.dt)
+    pos_steps = max(1, int(cfg.pos_window / net.dt))
+
     batch_rng = np.random.default_rng(cfg.batch_seed)
 
     loss_t = []
@@ -133,14 +186,23 @@ def train(cfg: TrainingConfig):
         if cfg.qat_warmup > 0:
             net.qat_alpha = min(1.0, epoch / cfg.qat_warmup)
 
-        batch_idc = sample_batch(cfg.batch_size, signal_idx, noise_idx, generator=batch_rng)
+        batch_idc = sample_batch(cfg.batch_size, signal_idx, strata,
+                                 generator=batch_rng, mix=mix, neg_p=neg_p)
         rasters, labels = all_rasters[batch_idc], all_labels[batch_idc]
+        is_pos = all_is_pos[batch_idc.to(device)]
 
         optimizer.zero_grad()
         output, _, _ = net(rasters, record=False)
         output = output.to(device)
 
-        loss = loss_fun(output, labels)
+        if cfg.loss == 'mse':
+            loss = loss_fun(output, labels)
+            rates = ''
+        else:
+            loss, window_score, peak_score = detection_loss(
+                output, labels, is_pos, cfg, onset_idx, pos_steps)
+            rates = batch_rates(peak_score, is_pos, cfg.score_threshold)
+
         this_loss = loss.item()
 
         if epoch % cfg.checkpoint_every == 0:
@@ -162,7 +224,7 @@ def train(cfg: TrainingConfig):
 
         loss_t.append(this_loss)
 
-        print(f'Epoch: {epoch} | Loss: {this_loss} | LR: {optimizer.param_groups[0]["lr"]:.2e} | Global scale: {net.global_scale} | Output scale: {net.output_scale}')
+        print(f'Epoch: {epoch} | Loss: {this_loss}{rates} | LR: {optimizer.param_groups[0]["lr"]:.2e} | Global scale: {net.global_scale} | Output scale: {net.output_scale}')
 
     _LOSS_DIR.mkdir(exist_ok=True)
     np.save(_LOSS_DIR / f'{cfg.run_name}_loss.npy', loss_t)
@@ -250,14 +312,178 @@ def build_all_labels_new(train, species, n_steps, dt, size_out, label_amplitude=
 
     return labels
 
-def sample_batch(batch_size, signal_idx, noise_idx, generator=None):
+def pooled_scores(output, onset_idx, pos_steps, k):
+    """The two statistics the loss works on, both pooled over time.
+
+    `peak` is the maximum over the whole window. That is exactly what the
+    deployment rule reads: `fired()` counts readout spikes, and with
+    min_spikes=1 a sample fires if the membrane potential crosses the threshold
+    at any single timestep. It is therefore the right score for a negative,
+    where one excursion anywhere is one false positive.
+
+    `window` is the mean of the k largest timesteps between the onset and the
+    end of the latency budget. A positive is scored on that instead of on the
+    whole window for two reasons: the detection has to arrive while the call is
+    still happening, not two seconds later, and a hard maximum would hand the
+    gradient to a single timestep, which early in training is as likely to be a
+    noise peak as the call.
+    """
+    v = output[..., 0]                                   # (batch, timesteps)
+
+    peak = v.max(dim=1).values
+
+    window = v[:, onset_idx:onset_idx + pos_steps]
+    k = min(k, window.shape[1])
+    window = window.topk(k, dim=1).values.mean(dim=1)
+
+    return window, peak
+
+
+def detection_loss(output, labels, is_pos, cfg, onset_idx, pos_steps):
+    """Margin loss on the pooled readout, optionally with a ranking term.
+
+    The deployed decision is a threshold on a time-pooled score, so that is what
+    is trained here: positives are pushed above theta + margin, negatives below
+    theta - margin. 'ranking' adds a pairwise term that asks every positive to
+    outscore every negative, which is what a swept threshold actually reads and
+    which puts most of the gradient on whichever negatives currently score
+    highest, without having to name them in advance.
+
+    A fraction of the original MSE is kept because a pure margin or ranking term
+    fixes only the ordering, and both QAT and the fixed hardware threshold need
+    the absolute scale of the readout to stay where it is.
+    """
+    window_score, peak_score = pooled_scores(output, onset_idx, pos_steps, cfg.pos_pool_k)
+
+    theta, margin = cfg.score_threshold, cfg.margin
+    pos, neg = window_score[is_pos], peak_score[~is_pos]
+
+    terms = []
+    if pos.numel():
+        terms.append(torch.relu(theta + margin - pos).pow(2).mean())
+    if neg.numel():
+        terms.append(cfg.neg_weight * torch.relu(neg - theta + margin).pow(2).mean())
+
+    if cfg.loss == 'ranking' and pos.numel() and neg.numel():
+        gap = pos[:, None] - neg[None, :]
+        terms.append(cfg.rank_weight * torch.relu(2 * margin - gap).pow(2).mean())
+
+    if not terms:
+        raise ValueError("batch holds neither positives nor negatives")
+
+    loss = torch.stack(terms).sum()
+
+    if cfg.mse_weight > 0:
+        loss = loss + cfg.mse_weight * torch.nn.functional.mse_loss(output, labels)
+
+    return loss, window_score, peak_score
+
+
+def batch_rates(peak_score, is_pos, threshold):
+    """Detection rates on this batch under the deployment rule, for the log.
+
+    Once the loss is a margin or a ranking term its value no longer says whether
+    the network detects anything, so the thing being optimised is printed too.
+    """
+    with torch.no_grad():
+        fired = peak_score >= threshold
+        tpr = fired[is_pos].float().mean().item() if is_pos.any() else float('nan')
+        fpr = fired[~is_pos].float().mean().item() if (~is_pos).any() else float('nan')
+
+    return f' | TPR: {100 * tpr:5.1f}% FPR: {100 * fpr:5.1f}%'
+
+
+def negative_strata(species, context_species=CONTEXT_SPECIES):
+    """The negatives, split into the three kinds that get sampled separately."""
+    other = (~is_target(species)
+             & (species != NOISE_SPECIES)
+             & (species != context_species))
+
+    return {
+        'noise': np.where(species == NOISE_SPECIES)[0],
+        'context': np.where(species == context_species)[0],
+        'species': np.where(other)[0],
+    }
+
+
+def load_species_weights(path):
+    """{species: weight} as written by process_species_weights.py."""
+    with open(path) as handle:
+        return {str(k): float(v) for k, v in json.load(handle).items()}
+
+
+def species_sampling_weights(species, idx, weights):
+    """Per-sample draw probabilities that give each species its weighted share.
+
+    The weights are per species, so each one is spread over however many samples
+    that species contributed: a species capped at 150 windows and one with 20 get
+    the share the weight asks for either way. A species the weight file does not
+    mention keeps a small floor rather than dropping out of training entirely.
+    """
+    if len(idx) == 0:
+        return None
+
+    names = species[idx]
+    w = np.array([weights.get(n, 0.0) for n in names], dtype=float)
+
+    if not np.any(w > 0):
+        return None
+
+    w = np.maximum(w, w[w > 0].min() * 1e-2)
+
+    counts = collections.Counter(names)
+    w = w / np.array([counts[n] for n in names], dtype=float)
+
+    return w / w.sum()
+
+
+def plan_negative_counts(n, strata, mix):
+    """How many negatives to draw from each stratum.
+
+    Strata that the dataset does not have are dropped and the remaining shares
+    renormalised, so a mix naming context negatives still works on a dataset
+    built before they existed.
+    """
+    live = {k: v for k, v in mix.items() if v > 0 and len(strata.get(k, ())) > 0}
+    if not live:
+        raise ValueError(f"none of the negative strata {list(mix)} hold any samples")
+
+    total = sum(live.values())
+    counts = {k: int(n * v / total) for k, v in live.items()}
+
+    # integer division leaves a few draws over, which go to the largest shares
+    order = sorted(live, key=lambda k: -live[k])
+    for i in range(n - sum(counts.values())):
+        counts[order[i % len(order)]] += 1
+
+    return counts
+
+
+def sample_batch(batch_size, signal_idx, strata, generator=None, mix=None, neg_p=None):
+    """Half positives, half negatives drawn stratum by stratum.
+
+    Weighted strata are drawn with replacement: without it, taking a few hundred
+    draws out of a pool of a few thousand exhausts the heavily weighted species
+    and the realised mix drifts away from the weights that were asked for.
+    """
     gen = generator if generator is not None else rng
     half = batch_size // 2
 
-    sig = gen.choice(signal_idx, size=half, replace=False)
-    noi = gen.choice(noise_idx, size=half, replace=False)
+    if mix is None:
+        strata, mix = {'all': strata}, {'all': 1.0}
+    neg_p = neg_p or {}
 
-    idx = np.concatenate([sig, noi])
+    sig = gen.choice(signal_idx, size=half, replace=len(signal_idx) < half)
+
+    noi = []
+    for name, count in plan_negative_counts(half, strata, mix).items():
+        pool, p = strata[name], neg_p.get(name)
+        if p is None:
+            noi.append(gen.choice(pool, size=count, replace=len(pool) < count))
+        else:
+            noi.append(gen.choice(pool, size=count, replace=True, p=p))
+
+    idx = np.concatenate([sig] + noi).astype(np.int64)
     gen.shuffle(idx)
 
     return torch.as_tensor(idx)
