@@ -1,10 +1,19 @@
 import platform
 import pathlib
 
+# The OIST bucket. On Windows the UNC path is used rather than a mapped drive,
+# so nothing depends on which letter the share happens to be mounted under.
 if platform.system() == 'Windows':
-    okeon_bucket = pathlib.Path(r"Y:\danielmk\birdcalledgeraw")
+    bucket_root = pathlib.Path("//bucket.oist.jp/bucket/FukaiU/danielmk")
 elif platform.system() == 'Linux':
-    okeon_bucket = pathlib.Path("/bucket/FukaiU/danielmk/birdcalledgeraw/")
+    bucket_root = pathlib.Path("/bucket/FukaiU/danielmk")
+
+# The raw OKEON archive, laid out as SITE/YEAR/SITE_YYYYMMDD_HHMMSS.flac.
+# Renamed from "birdcalledgeraw", which no longer exists.
+okeon_bucket = bucket_root / "okeon"
+
+# The BirdNET survey over that archive: all_detections.csv and the per-site runs.
+birdnet_bucket = bucket_root / "okeon_birdnet"
 
 colors_oist = ['#C70019', '#0D6B9A', '#EE9A20', '#6389A5', '#EA521C', '#8A963F']
 
