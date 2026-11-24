@@ -235,6 +235,10 @@ def plan(detections, recordings, args):
 
     planned = pd.DataFrame(chosen, columns=["Filename", "t_start", "kind"])
 
+    # a sound candidate and a gap candidate can land on the same t_start, which
+    # would otherwise write the identical window twice
+    planned = planned.drop_duplicates(subset=["Filename", "t_start"], keep="first")
+
     return planned.sort_values(["Filename", "t_start"]).reset_index(drop=True)
 
 
@@ -350,6 +354,7 @@ def extract(planned, args):
             )
 
             counts["written"] += 1
+            done.add((row.Filename, round(row.t_start, 6)))
             elapsed = time.time() - t0
             remaining = (len(planned) - i) * elapsed / i
             print(f"[{i}/{len(planned)}] {row.kind}: {row.Filename} at "
