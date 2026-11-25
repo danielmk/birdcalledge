@@ -88,6 +88,31 @@ class TrainingConfig:
     species_weights: Optional[str] = None  # filename in data/, from process_species_weights.py
     context_species: str = CONTEXT_SPECIES
 
+    # ---- activity regularisation ------------------------------------------
+    # The margin and ranking terms are hinges on a score with no upper bound, so
+    # for a pair the network cannot separate, the cheapest move is to raise its
+    # overall gain. Unchecked it does exactly that: over the first v9 run the
+    # last hidden layer went from 0.10 to 1.94 spikes per timestep while
+    # deployed accuracy fell from 0.920 to 0.734.
+    #
+    # That matters beyond energy, because the simulator and the chip only agree
+    # while firing stays moderate. Measured per layer against XyloSim: layers
+    # emitting more than 4 spikes/timestep on 1.3-3.3% of neuron-timesteps
+    # tracked it to within 2%, while the one doing so on 11.7% tracked at 0.85.
+    # So the tail is what to hold down, and ``tail_k`` sits at the top of the
+    # range that was faithful.
+    rate_weight: float = 0.0        # L1 on mean spikes per neuron per timestep
+    tail_weight: float = 0.0        # squared penalty on counts above tail_k
+    tail_k: int = 4                 # spikes per timestep that cost nothing
+
+    # ---- held-out tracking -------------------------------------------------
+    # Batch TPR/FPR is measured on the training data, so it cannot show the
+    # network getting worse. This evaluates a held-out split under the
+    # deployment rule every so often, which is what actually went unnoticed.
+    validate_every: int = 0              # 0 disables
+    validate_dataset: str = 'dataset_split.h5'
+    validate_group: str = 'test'
+
     def to_dict(self):
         d = {k: v for k, v in self.__dict__.items()}
         d['net_fn'] = self.net_fn.__name__
@@ -150,12 +175,41 @@ def train(cfg: TrainingConfig):
     net.to(device)
     net.train()
 
+    # Capture each hidden layer's spike train on the way past. The readout is
+    # excluded; its firing is the answer, not overhead. Hooks rather than
+    # record=True because the record dictionary is cleared once evolve returns,
+    # and because this keeps the membrane and current traces out of memory.
+    hidden_spikes = {}
+    hidden_names = [k for k in net.seq.modules()
+                    if k.endswith('_neurons') and k != 'out_neurons']
+    for name in hidden_names:
+        net.seq[name].register_forward_hook(
+            lambda mod, inp, out, name=name: hidden_spikes.__setitem__(name, out))
+    regularised = cfg.rate_weight > 0 or cfg.tail_weight > 0
+    if regularised:
+        print(f"regularising activity over {len(hidden_names)} hidden layers: "
+              f"rate_weight {cfg.rate_weight}, tail_weight {cfg.tail_weight} "
+              f"above {cfg.tail_k} spikes/timestep", flush=True)
+
     all_rasters = build_all_rasters_new(train_data, cfg.t_stop, net.dt, net.size_in).to(device)
     n_steps = all_rasters.shape[1]
     all_labels = build_all_labels_new(train_data, species, n_steps, net.dt, net.size_out,
                                       label_amplitude=cfg.label_amplitude).to(device)
 
     dst.close()
+
+    val_rasters = val_is_pos = None
+    if cfg.validate_every > 0:
+        with tables.open_file(_DATA_DIR / cfg.validate_dataset, mode="r") as vst:
+            val_group = vst.root._f_get_child(cfg.validate_group)
+            val_species = np.array([s.decode() if isinstance(s, bytes) else s
+                                    for s in val_group.samples.col("species")])
+            val_rasters = build_all_rasters_new(
+                val_group, cfg.t_stop, net.dt, net.size_in).to(device)
+        val_is_pos = torch.from_numpy(is_target(val_species)).to(device)
+        print(f"held-out {cfg.validate_dataset}/{cfg.validate_group}: "
+              f"{len(val_rasters)} samples, {int(val_is_pos.sum())} target, "
+              f"evaluated every {cfg.validate_every} epochs", flush=True)
 
     if cfg.optimizer == 'AdamW':
         from torch.optim import AdamW
@@ -203,6 +257,13 @@ def train(cfg: TrainingConfig):
                 output, labels, is_pos, cfg, onset_idx, pos_steps)
             rates = batch_rates(peak_score, is_pos, cfg.score_threshold)
 
+        spikes = list(hidden_spikes.values())
+        if regularised:
+            activity = activity_loss(spikes, cfg)
+            if activity is not None:
+                loss = loss + activity
+        rates += activity_report(spikes)
+
         this_loss = loss.item()
 
         if epoch % cfg.checkpoint_every == 0:
@@ -224,7 +285,14 @@ def train(cfg: TrainingConfig):
 
         loss_t.append(this_loss)
 
-        print(f'Epoch: {epoch} | Loss: {this_loss}{rates} | LR: {optimizer.param_groups[0]["lr"]:.2e} | Global scale: {net.global_scale} | Output scale: {net.output_scale}')
+        held_out = ''
+        if cfg.validate_every > 0 and epoch % cfg.validate_every == 0:
+            tpr, tnr, bal = validate(net, val_rasters, val_is_pos, cfg,
+                                     onset_idx, pos_steps)
+            held_out = (f' | held-out TPR {100 * tpr:5.1f}% TNR {100 * tnr:5.1f}% '
+                        f'bal {bal:.3f}')
+
+        print(f'Epoch: {epoch} | Loss: {this_loss}{rates} | LR: {optimizer.param_groups[0]["lr"]:.2e} | Global scale: {net.global_scale} | Output scale: {net.output_scale}{held_out}')
 
     _LOSS_DIR.mkdir(exist_ok=True)
     np.save(_LOSS_DIR / f'{cfg.run_name}_loss.npy', loss_t)
@@ -377,6 +445,63 @@ def detection_loss(output, labels, is_pos, cfg, onset_idx, pos_steps):
         loss = loss + cfg.mse_weight * torch.nn.functional.mse_loss(output, labels)
 
     return loss, window_score, peak_score
+
+
+def activity_loss(spikes, cfg):
+    """Hold the hidden layers in the firing regime the chip reproduces.
+
+    Two terms, doing different jobs. The L1 charges for every spike, which is
+    what costs energy on the device. The tail term charges only for counts
+    above ``tail_k``, so it is free in the regime where XyloSim and the float
+    model agree and grows quadratically where they come apart.
+
+    The readout is left out. Its firing is the answer, not overhead, and
+    penalising it would pull directly against detection.
+    """
+    terms = []
+    if cfg.rate_weight > 0:
+        terms.append(cfg.rate_weight
+                     * torch.stack([s.mean() for s in spikes]).sum())
+    if cfg.tail_weight > 0:
+        terms.append(cfg.tail_weight
+                     * torch.stack([torch.relu(s - cfg.tail_k).pow(2).mean()
+                                    for s in spikes]).sum())
+
+    return torch.stack(terms).sum() if terms else None
+
+
+def activity_report(spikes):
+    """Mean rate and tail fraction per layer, for the log."""
+    with torch.no_grad():
+        rates = [s.mean().item() for s in spikes]
+        tail = max((s > 4).float().mean().item() for s in spikes)
+
+    return f' | rate {sum(rates) / len(rates):.2f} last {rates[-1]:.2f} tail {100 * tail:.1f}%'
+
+
+@torch.no_grad()
+def validate(net, rasters, is_pos, cfg, onset_idx, pos_steps, batch=256):
+    """Detection rates on a held-out split, scored exactly as the batch is.
+
+    The same pooled score and threshold ``batch_rates`` uses, so the held-out
+    and training numbers sit side by side in the log and mean the same thing.
+    """
+    was_training = net.training
+    net.eval()
+    peaks = []
+    for i in range(0, len(rasters), batch):
+        out, _, _ = net(rasters[i:i + batch], record=False)
+        # the network hands its output back on the cpu, as it does in the loop
+        out = out.to(is_pos.device)
+        peaks.append(pooled_scores(out, onset_idx, pos_steps, cfg.pos_pool_k)[1])
+    if was_training:
+        net.train()
+
+    fired = torch.cat(peaks) >= cfg.score_threshold
+    tpr = fired[is_pos].float().mean().item()
+    tnr = 1.0 - fired[~is_pos].float().mean().item()
+
+    return tpr, tnr, 0.5 * (tpr + tnr)
 
 
 def batch_rates(peak_score, is_pos, threshold):
