@@ -198,6 +198,7 @@ train(CONFIG)
 # Warm started from the deployed network rather than from scratch: v8 is the same
 # architecture as v3, so the kingfisher sensitivity already in that checkpoint is
 # kept instead of being relearned. Redo QAT from whatever this produces.
+"""
 CONFIG = TrainingConfig(
     run_name        = 'synnetqatv9_context_ranking',
     net_fn          = birdcalledge.nets.synnetqatv8,
@@ -221,6 +222,59 @@ CONFIG = TrainingConfig(
 
     negative_mix    = {'noise': 0.2, 'context': 0.3, 'species': 0.5},
     species_weights = 'species_weights.json',
+)
+"""
+
+# v9 worked, and then unworked itself. Epoch 250 eliminated the Large Brown
+# Cicada (31.3% of windows down to 0.0% through XyloSim) and cut the mean false
+# positive rate across 69 species from 6.2% to 1.7%; on continuous field audio
+# it fired 231 times against the deployed network's 1088, with 81% of its
+# events near a kingfisher against 24%. But it peaked there. By epoch 2000 the
+# last hidden layer had gone from 0.10 to 1.94 spikes/timestep and deployed
+# balanced accuracy had fallen from 0.920 to 0.734, with float accuracy falling
+# too. The hinges have no upper bound, so raising the network's gain is always
+# an available way to satisfy a stubborn pair, and nothing was pushing back.
+#
+# Same start and same settings as v9 so the trajectories can be read against
+# each other epoch for epoch. What is different: the activity terms push back
+# on the gain, and a held-out split is scored every 50 epochs so the next time
+# a run gets worse it says so. Shorter too -- v9 had learned everything useful
+# it was going to by epoch 250.
+#
+# Redo QAT from whatever this produces.
+CONFIG = TrainingConfig(
+    run_name        = 'synnetqatv10_context_ranking_rate',
+    net_fn          = birdcalledge.nets.synnetqatv8,
+    dataset_path    = 'dataset_split_context.h5',
+    checkpoint_path = 'synnetqatv3_from_checkpoint_2000_epoch_1500.pt',
+    batch_size      = 1024,
+    optimizer       = 'AdamW',
+    weight_decay    = 1e-6,
+    lr              = 1e-4,
+    qat_enabled     = False,
+    grad_clip       = 1.0,
+    n_epochs        = 751,
+    checkpoint_every= 125,
+    lr_scheduler    = 'cosine',
+    scheduler_t_max = 750,
+
+    loss            = 'ranking',
+    score_threshold = 1.0,   # THRESHOLDS in deploy_accelerated_mode_validation.py
+    margin          = 0.3,
+    pos_window      = 0.5,   # the call has to be detected within 0.5 s of its onset
+    pos_pool_k      = 10,
+    mse_weight      = 0.1,   # anchors the readout scale for QAT
+
+    negative_mix    = {'noise': 0.2, 'context': 0.3, 'species': 0.5},
+    species_weights = 'species_weights.json',
+
+    # Both weights put their term at roughly a fifth of the detection loss at
+    # the point v9 was still healthy, measured on one batch of that checkpoint.
+    rate_weight     = 0.005,
+    tail_weight     = 0.03,
+    tail_k          = 4,
+
+    validate_every  = 50,
 )
 
 train(CONFIG)
