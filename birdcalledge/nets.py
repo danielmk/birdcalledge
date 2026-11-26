@@ -169,3 +169,79 @@ def synnetqatv11(output, threshold_out=1.0, learning_window=2.0):
     dt=5e-3,
     neuron_kwargs={'learning_window': learning_window},
     )
+
+
+# The bake-off: three shapes, everything else held equal.
+#
+# Measured against the Xylo Audio 3 real-time budget at dt=5ms (50 MHz main
+# clock, 250000 cycles per timestep raw, 208333 keeping Rockpool's 20% margin),
+# the shape in v3/v8 needs 214841 cycles -- 103% of the margin budget. It
+# deploys only because the network fires sparsely; worst case it does not fit.
+# Cost is about 7 cycles per hidden-to-hidden synapse plus 22 per neuron, so it
+# tracks the sum of products of adjacent layer sizes, and the 128x96 connection
+# alone is 12288 of the 30720 synapses.
+#
+# All three use threshold 1.0 with learning_window scaled to match: the spike
+# function is invariant to scaling weights and threshold together, so the
+# threshold only ever acted through window/threshold. 2.0 here is the wider
+# surrogate from v11, applied equally to all three so the comparison is clean.
+
+def _bakeoff(sizes, taus, output, threshold_out, learning_window):
+    if output == 'vmem': threshold_out = None
+    return SynNetQAT(
+    n_channels = 16,
+    n_classes = 1,
+    size_hidden_layers = sizes,
+    time_constants_per_layer = taus,
+    output=output,
+    threshold_out=threshold_out,
+    threshold=1.0,
+    tau_syn_base=1e-2,
+    tau_syn_out=1e-2,
+    tau_mem=1e-2,
+    dt=5e-3,
+    neuron_kwargs={'learning_window': learning_window},
+    )
+
+
+def synnetqatv12_wide4(output, threshold_out=1.0, learning_window=2.0):
+    """Four layers, wide where the input arrives. 20480 synapses, 70% of budget.
+
+    Drops the 128x96 connection entirely and spends the saving on a wider first
+    hidden layer than v8 has (192 against 128), which is cheap because input
+    weights cost 3.5 cycles per channel pair over only 16 channels. Two thirds
+    of v8's BPTT depth, which matters because the drift that kills the long-tau
+    neurons compounds layer by layer.
+
+    The ladder lands better too: layer 0 gets 7 and 17 ms, the band where the
+    Brown Cicada separates best (d' 1.05 at 10 ms against 0.38 at 1280 ms), and
+    only the last layer carries dash 1-8, so no middle layer sits on time
+    constants it cannot keep alive -- which is layer 4's failure mode in v8.
+    """
+    return _bakeoff([192, 64, 64, 64], [2, 4, 6, 8], output, threshold_out,
+                    learning_window)
+
+
+def synnetqatv12_taper6(output, threshold_out=1.0, learning_window=2.0):
+    """Six layers tapering from 160. 23552 synapses, 84% of budget.
+
+    The conservative option: keeps v8's depth and most of its neurons (432
+    against 480) while fitting the real-time margin, by tapering rather than
+    holding 64 wide for four layers. Layer 4 stops at dash 6 (317 ms, the peak
+    of the non-target d' curve); layer 5 keeps dash 1-8 because ablation shows
+    the readout depends on its dash-8 group -- cutting it alone drops v8 to
+    chance.
+    """
+    return _bakeoff([160, 80, 48, 48, 48, 48], [2, 2, 4, 4, 6, 8], output,
+                    threshold_out, learning_window)
+
+
+def synnetqatv12_control(output, threshold_out=1.0, learning_window=2.0):
+    """v8's shape, as the control. 30720 synapses, 103% of budget.
+
+    Does not fit the real-time margin, so it is not a candidate -- it is here to
+    say whether the other changes in this bake-off (from scratch, zero-sum init,
+    threshold 1.0) hold up on a shape whose behaviour is already known.
+    """
+    return _bakeoff([128, 96, 64, 64, 64, 64], [2, 2, 4, 4, 8, 8], output,
+                    threshold_out, learning_window)

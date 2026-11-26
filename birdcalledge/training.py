@@ -131,6 +131,70 @@ class TrainingConfig:
     # network for deployment when it was not.
     reset_state: bool = False
 
+    # Centre every neuron's incoming weights so they sum to zero.
+    #
+    # A neuron's expected synaptic current is the sum of its incoming weights
+    # times the input rate times a synaptic gain of about 2**dash. SynNet
+    # normalises the weight SCALE by dt/tau, which cancels the gain, but not
+    # the MEAN, so whatever sign a neuron's weight sum happens to take gets
+    # multiplied by 2**dash. The row sums come out the same size at every dash
+    # -- it is 2**dash that makes a harmless drift at dash 1 fatal at dash 8.
+    #
+    # Measured on v8: predicting a layer-4 neuron's median membrane from its
+    # weight row sum alone correlates at 0.90. Every dash-8 neuron in layer 4
+    # is silent in every trained checkpoint, 13 thresholds below firing in the
+    # deployed network and 42 by synnetqatv9 epoch 2000, and they cannot climb
+    # back because the surrogate gradient is exp(-|vmem - threshold| / window):
+    # at 10 thresholds down that is exp(-14), at 42 it is zero in float.
+    #
+    # Centring alone is not enough, and on its own it is harmful. The mean
+    # drive is also what carries signal through depth: remove it and the
+    # network starts dead, std(vmem) falling 0.88, 0.45, 0.10, 0.01 across
+    # layers 0-3 of the v8 shape. A uniform gain cannot fix that either,
+    # because the per-layer factor compounds -- at threshold 1.0, gain 1.5
+    # dies and gain 3.0 explodes to 8.7 spikes/timestep.
+    #
+    # So the second half walks the layers in order and rescales each one's
+    # incoming weights to put std(vmem) at `balanced_init_target` thresholds
+    # before measuring the next. Fixing each layer before the next is
+    # measured is what stops the compounding. Measured on a 64-clip batch,
+    # this gives flat rates near 0.10-0.13 and std/threshold 0.90-0.98 in
+    # every layer of all three shapes, against a readout that fires not at
+    # all under the default initialisation at threshold 1.0.
+    #
+    # It also makes the threshold genuinely free, which it is not otherwise:
+    # the scaling adapts to whatever threshold it is given.
+    #
+    # This only has an effect from scratch -- loading a checkpoint overwrites
+    # the initialisation.
+    balanced_init: bool = False
+    balanced_init_target: float = 1.0    # std(vmem) per layer, in thresholds
+
+    # Halve the first layer's weights before training, from scratch only.
+    #
+    # Added when the deployed accuracy drop looked like a quantization problem.
+    # The reasoning held at initialisation: fan-in 16 against 64-128 makes the
+    # first layer's default weights about twice everything else, and
+    # global_quantize takes a single 127/max|w| over all of them, so the first
+    # layer was costing every other layer half its resolution. Halving it takes
+    # layers 1-5 from 91-127 of 255 levels to 181-255.
+    #
+    # It does not survive training. In both synnetqatv3 epoch 1500 and
+    # synnetqatv10 epoch 750 the largest weight sits in layer 4, not layer 0,
+    # and every layer ends up using 148-172 levels -- the optimiser sets its own
+    # scales. And the problem it protects against turned out to be small: float
+    # and XyloSim agree to within 0.01-0.03 balanced accuracy once both use the
+    # same reset convention.
+    #
+    # With balanced_init on it does nothing at all, since the per-layer scaling
+    # divides any constant straight back out (measured: 0.3% on the global max,
+    # which is the iteration's convergence).
+    #
+    # Off by default. Turn it on to reproduce the from-scratch runs that
+    # predate this flag -- synnetqatv2_pretraining, synnetqatv3_pretraining and
+    # synnetqatv8_pretraining were all trained with it.
+    halve_first_layer: bool = False
+
     validate_every: int = 0              # 0 disables
     validate_dataset: str = 'dataset_split.h5'
     validate_group: str = 'test'
@@ -186,9 +250,10 @@ def train(cfg: TrainingConfig):
     if cfg.checkpoint_path is not None:
         ckpt = torch.load(_CHECKPOINTS_DIR / cfg.checkpoint_path, map_location=device)
         net.load_state_dict(ckpt['model_state'])
-    else:
+    elif cfg.halve_first_layer:
         with torch.no_grad():
             net.seq['0_linear'].weight.data /= 2
+        print('halving the first layer (see halve_first_layer)', flush=True)
 
     net.qat_enabled = cfg.qat_enabled
     net.qat_quantize_decay = cfg.qat_quantize_decay
@@ -217,6 +282,9 @@ def train(cfg: TrainingConfig):
     n_steps = all_rasters.shape[1]
     all_labels = build_all_labels_new(train_data, species, n_steps, net.dt, net.size_out,
                                       label_amplitude=cfg.label_amplitude).to(device)
+
+    if cfg.balanced_init and cfg.checkpoint_path is None:
+        apply_balanced_init(net, all_rasters[:64], cfg.balanced_init_target)
 
     dst.close()
 
@@ -369,6 +437,57 @@ def build_all_rasters_new(train, t_stop, dt, size_in):
         rasters_np[i] = event.raster(dt, t_start=0.0, t_stop=t_stop, add_events=True)
 
     return torch.from_numpy(rasters_np)
+
+
+def apply_balanced_init(net, batch, target=1.0, iters=4):
+    """Centre each neuron's incoming weights, then set each layer's scale.
+
+    Two separate problems, one pass. Centring removes the mean drive that a
+    synaptic gain of ~2**dash turns into a dead long-tau neuron. Rescaling
+    layer by layer fixes the signal scale, which SynNet never sets: it
+    normalises weights by dt/tau, cancelling the synaptic gain, but nothing
+    says how big a layer's membrane excursions should be relative to its
+    threshold, so the default initialisation contracts with depth.
+
+    Layers are done in order, each fixed before the next is measured, so the
+    per-layer factors never compound.
+    """
+    # The readout is deliberately excluded. With output='vmem' SynNet sets its
+    # threshold to 2**15-1, a placeholder standing in for "never spike", so
+    # scaling against it would drive the readout's membrane toward 32767 and
+    # blow out_linear up by four orders of magnitude. The readout's scale is
+    # anchored by the MSE term in the loss instead.
+    names = [k for k in net.seq._modules
+             if k.endswith('_neurons') and k != 'out_neurons']
+    with torch.no_grad():
+        for name, mod in net.seq._modules.items():
+            if name.endswith('_linear') and name != 'out_linear':
+                mod.weight.data -= mod.weight.data.mean(dim=0, keepdim=True)
+
+        for nm in names:
+            lin = net.seq._modules[nm.replace('neurons', 'linear')]
+            th = float(net.seq._modules[nm].threshold.flatten()[0])
+            for _ in range(iters):
+                net.reset_state()
+                _, _, rec = net(batch, record=True)
+                s = float(rec[nm]['vmem'].std()) / th
+                if not np.isfinite(s) or s < 1e-9:
+                    lin.weight.data *= 4.0       # layer is silent; open it up
+                    continue
+                lin.weight.data *= (target / s) ** 0.5
+        net.reset_state()
+
+        net.reset_state()
+        _, _, rec = net(batch, record=True)
+        report = []
+        for nm in names:
+            th = float(net.seq._modules[nm].threshold.flatten()[0])
+            report.append(f"{float(rec[nm]['vmem'].std()) / th:.2f}")
+        net.reset_state()
+
+    print(f"balanced init: weights centred, std(vmem)/threshold per layer now "
+          f"{', '.join(report)} (target {target})", flush=True)
+
 
 def build_all_labels(train, species, t_stop, dt, size_out, label_amplitude=1.0):
     n = train.samples.nrows
