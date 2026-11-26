@@ -246,6 +246,15 @@ def train(cfg: TrainingConfig):
         is_pos = all_is_pos[batch_idc.to(device)]
 
         optimizer.zero_grad()
+        # Start every batch from rest. The neuron state persists across calls,
+        # so without this the network carries the membrane and synaptic current
+        # left by the previous batch -- an unrelated set of clips -- into this
+        # one. The chip is reset before each sample, so a network that leans on
+        # that carried state is leaning on something deployment never gives it.
+        # The longest time constant here is 1.28 s against a 2.5 s clip, so the
+        # offset survives the whole sample in exactly the neurons that drive
+        # the readout hardest.
+        net.reset_state()
         output, _, _ = net(rasters, record=False)
         output = output.to(device)
 
@@ -490,6 +499,7 @@ def validate(net, rasters, is_pos, cfg, onset_idx, pos_steps, batch=256):
     net.eval()
     peaks = []
     for i in range(0, len(rasters), batch):
+        net.reset_state()
         out, _, _ = net(rasters[i:i + batch], record=False)
         # the network hands its output back on the cpu, as it does in the loop
         out = out.to(is_pos.device)
