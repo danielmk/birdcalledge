@@ -41,6 +41,16 @@ import numpy as np
 import tables
 import torch
 
+import sys
+from pathlib import Path
+
+# Running a script by path puts scripts/ on sys.path, not the repository root,
+# so ``import birdcalledge`` resolves to whichever copy pip installed rather
+# than this checkout. In a worktree those are different branches, and the
+# failure is silent: the configs below come from this file while the code they
+# name comes from somewhere else.
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
 import birdcalledge
 import rockpool.transform.quantize_methods as q
 from rockpool.devices.xylo.syns65302 import XyloSim, mapper
