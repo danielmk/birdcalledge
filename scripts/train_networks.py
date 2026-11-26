@@ -19,6 +19,16 @@ Past experiments (checkpoints in data/checkpoints/):
                                        each batch, so the false positives did not move.
 """
 
+import sys
+from pathlib import Path
+
+# Running a script by path puts scripts/ on sys.path, not the repository root,
+# so ``import birdcalledge`` resolves to whichever copy pip installed rather
+# than this checkout. In a worktree those are different branches, and the
+# failure is silent: the configs below come from this file while the code they
+# name comes from somewhere else.
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
 import birdcalledge
 from birdcalledge.training import TrainingConfig, train
 """
@@ -242,6 +252,7 @@ CONFIG = TrainingConfig(
 # it was going to by epoch 250.
 #
 # Redo QAT from whatever this produces.
+"""
 CONFIG = TrainingConfig(
     run_name        = 'synnetqatv10_context_ranking_rate',
     net_fn          = birdcalledge.nets.synnetqatv8,
@@ -270,6 +281,79 @@ CONFIG = TrainingConfig(
 
     # Both weights put their term at roughly a fifth of the detection loss at
     # the point v9 was still healthy, measured on one batch of that checkpoint.
+    rate_weight     = 0.005,
+    tail_weight     = 0.03,
+    tail_k          = 4,
+
+    validate_every  = 50,
+)
+
+"""
+
+# v10 did what it was built to do and then showed the limit of doing it. The
+# activity terms held the last hidden layer to 0.39 spikes/timestep where v9
+# reached 1.94, and under a benchmark that matches the device (no per-clip
+# reset) it scores higher than anything else here: 0.986-0.991 balanced
+# accuracy at epoch 750. Continuous field audio disagrees. On ten minutes of
+# kingfisher-rich recording epoch 750 finds 110 of 132 calls where epoch 250
+# finds 129, at 90% against 84% precision -- it bought precision by losing a
+# fifth of the calls, and the windowed benchmark cannot see that.
+#
+# Underneath both runs is something neither addressed. The long synaptic time
+# constants are dead. Every dash-8 neuron in layer 4 is silent in every
+# trained checkpoint, sitting 13 thresholds below firing in the deployed
+# network and 42 by v9 epoch 2000. The cause is an uncancelled mean drive:
+# a neuron's expected current is its incoming weight sum times the input rate
+# times a synaptic gain of about 2^dash, and predicting the median membrane
+# from the weight row sums alone correlates at 0.90 in layer 4. The row sums
+# are the same size at every dash; 2^dash is what makes a harmless drift at
+# dash 1 fatal at dash 8. So the pyramid of time constants -- the whole point
+# of SynNet -- is not operating past dash 6.
+#
+# They cannot climb back out, because the surrogate gradient is
+# exp(-|vmem - threshold| / learning_window) with learning_window fixed at 0.5
+# in absolute membrane units. At 10 thresholds down that is exp(-14); at 42 it
+# is zero in float. A neuron that drifts a few thresholds below firing is
+# permanently outside the gradient.
+#
+# v11 widens that window to 2.0 and changes nothing else, so the trajectory
+# reads against v10 epoch for epoch. On v10 epoch 750 this lifts layer 4's
+# dash-8 mean surrogate from 1.5e-2 to 9.1e-2 while lifting dash 1 from
+# 3.7e-1 to 8.7e-1 -- the starved groups gain about twice what the healthy
+# ones do. It is the cheap half of the fix. It will not reach the neurons
+# already 14 or more thresholds down; those need the mean drive cancelled at
+# initialisation, which is a separate change and a separate run.
+#
+# The threshold stays at 0.7. The forward pass is exactly invariant to scaling
+# weights and threshold together, so 0.7 versus 1.0 is not a modelling choice
+# at all -- it only ever acted through window/threshold, which is the thing
+# being varied here directly.
+CONFIG = TrainingConfig(
+    run_name        = 'synnetqatv11_wide_window',
+    net_fn          = birdcalledge.nets.synnetqatv11,
+    dataset_path    = 'dataset_split_context.h5',
+    checkpoint_path = 'synnetqatv3_from_checkpoint_2000_epoch_1500.pt',
+    batch_size      = 1024,
+    optimizer       = 'AdamW',
+    weight_decay    = 1e-6,
+    lr              = 1e-4,
+    qat_enabled     = False,
+    grad_clip       = 1.0,
+    n_epochs        = 751,
+    checkpoint_every= 125,
+    lr_scheduler    = 'cosine',
+    scheduler_t_max = 750,
+
+    loss            = 'ranking',
+    score_threshold = 1.0,
+    margin          = 0.3,
+    pos_window      = 0.5,
+    pos_pool_k      = 10,
+    mse_weight      = 0.1,
+
+    negative_mix    = {'noise': 0.2, 'context': 0.3, 'species': 0.5},
+    species_weights = 'species_weights.json',
+
     rate_weight     = 0.005,
     tail_weight     = 0.03,
     tail_k          = 4,
