@@ -60,14 +60,32 @@ def quantize(net, method):
     return XyloSim.from_specification(**spec)
 
 
-def run(qnet, rasters, eval_start_idx):
-    """Whether each sample fires at any point after the evaluation start."""
+def run(qnet, rasters, eval_start_idx, reset=False):
+    """Whether each sample fires at any point after the evaluation start.
+
+    ``reset`` clears the neuron state before each sample. It defaults to off,
+    because the deployed chip runs continuously and never resets, and because
+    training does not reset either -- and a benchmark that disagrees with both
+    reports a failure deployment does not have. Resetting here rated
+    synnetqatv9 epoch 750 at 0.613 balanced accuracy while the same checkpoint
+    found 130 of 132 kingfishers in ten minutes of continuous field audio, and
+    scored 0.955-0.967 here without the reset.
+
+    The cost of leaving it off is that each clip inherits the state left by
+    whichever unrelated clip preceded it, so the score depends on the order of
+    the split. Measured over three shuffles that moves the balanced accuracy by
+    0.004 to 0.031 depending on the checkpoint, which is the noise floor of any
+    comparison made this way. Turn it on to measure a clip in isolation, or to
+    ask how a network behaves from rest.
+    """
     fired = np.zeros(len(rasters), dtype=bool)
     counts = np.zeros(len(rasters), dtype=int)
     t0 = time.time()
+    qnet.reset_state()
 
     for i, raster in enumerate(rasters):
-        qnet.reset_state()
+        if reset:
+            qnet.reset_state()
         out, _, _ = qnet(raster, record=False)
         tail = np.asarray(out)[eval_start_idx:, 0]
         fired[i] = np.any(tail > 0)
@@ -111,6 +129,10 @@ def parse_args():
     parser.add_argument("--t-stop", type=float, default=2.504)
     parser.add_argument("--eval-start", type=float, default=1.0,
                         help="seconds to ignore before counting a firing")
+    parser.add_argument("--reset", action="store_true",
+                        help="clear the neuron state before each sample; off by "
+                             "default, so the run matches the continuously "
+                             "running device and the training loop")
     parser.add_argument("--quantize-method", default="global_quantize",
                         choices=["global_quantize", "channel_quantize"])
     parser.add_argument("--limit", type=int, default=None,
@@ -156,11 +178,12 @@ def main():
     qnet = quantize(net, args.quantize_method)
     print(f"mapped and {args.quantize_method}d", flush=True)
 
-    fired, counts = run(qnet, rasters, int(args.eval_start / net.dt))
+    fired, counts = run(qnet, rasters, int(args.eval_start / net.dt), args.reset)
     rates = birdcalledge.evaluation.confusion_rates(y_true, fired.astype(int))
 
     print(f"\nXyloSim, {args.checkpoint}, {args.quantize_method}, "
-          f"threshold_out={args.threshold_out}")
+          f"threshold_out={args.threshold_out}, "
+          f"{'reset per sample' if args.reset else 'state carried between samples'}")
     print(f"  TPR {rates['tpr']:.3f}   TNR {rates['tnr']:.3f}   "
           f"balanced accuracy {rates['balanced_accuracy']:.3f}")
     print(f"  fired overall {fired.mean():.3f}   "

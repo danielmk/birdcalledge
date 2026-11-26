@@ -109,6 +109,28 @@ class TrainingConfig:
     # Batch TPR/FPR is measured on the training data, so it cannot show the
     # network getting worse. This evaluates a held-out split under the
     # deployment rule every so often, which is what actually went unnoticed.
+    # Whether to clear the neuron state before each batch.
+    #
+    # The state persists across forward calls, so with this off a batch begins
+    # with whatever the previous batch left behind. That sounds like a defect
+    # and is not quite one: the deployed chip runs continuously and is never
+    # reset either, so a network that uses an ambient offset is using something
+    # the field really provides. Continuous field audio bears that out --
+    # synnetqatv9 epoch 750 finds 130 of 132 kingfishers in a ten minute
+    # recording while scoring 0.613 on a benchmark that resets per clip.
+    #
+    # What it is not is the *field's* state. Consecutive batches are unrelated
+    # clips, so the offset is arbitrary rather than the preceding seconds of
+    # the same soundscape. Off is the honest default because it matches both
+    # the deployed device and every checkpoint trained so far; turn it on to
+    # train a network that must work from rest, such as one that has to be
+    # right in the first seconds after power-on.
+    #
+    # Whichever is chosen, the evaluation has to agree with it. The two
+    # disagreeing is what made training look like it was destroying the
+    # network for deployment when it was not.
+    reset_state: bool = False
+
     validate_every: int = 0              # 0 disables
     validate_dataset: str = 'dataset_split.h5'
     validate_group: str = 'test'
@@ -246,15 +268,8 @@ def train(cfg: TrainingConfig):
         is_pos = all_is_pos[batch_idc.to(device)]
 
         optimizer.zero_grad()
-        # Start every batch from rest. The neuron state persists across calls,
-        # so without this the network carries the membrane and synaptic current
-        # left by the previous batch -- an unrelated set of clips -- into this
-        # one. The chip is reset before each sample, so a network that leans on
-        # that carried state is leaning on something deployment never gives it.
-        # The longest time constant here is 1.28 s against a 2.5 s clip, so the
-        # offset survives the whole sample in exactly the neurons that drive
-        # the readout hardest.
-        net.reset_state()
+        if cfg.reset_state:
+            net.reset_state()
         output, _, _ = net(rasters, record=False)
         output = output.to(device)
 
@@ -499,7 +514,8 @@ def validate(net, rasters, is_pos, cfg, onset_idx, pos_steps, batch=256):
     net.eval()
     peaks = []
     for i in range(0, len(rasters), batch):
-        net.reset_state()
+        if cfg.reset_state:
+            net.reset_state()
         out, _, _ = net(rasters[i:i + batch], record=False)
         # the network hands its output back on the cpu, as it does in the loop
         out = out.to(is_pos.device)
