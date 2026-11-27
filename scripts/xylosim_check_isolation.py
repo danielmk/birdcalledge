@@ -39,7 +39,7 @@ test = dst.root.test
 
 net0 = test_net(output='spikes', threshold_out=threshold_out)
 all_rasters = np.array(
-    birdcalledge.training.build_all_rasters_new(test, t_stop, net0.dt, net0.size_in)
+    birdcalledge.data.build_all_rasters(test, t_stop, net0.dt, net0.size_in)
 )
 eval_start_idx = int(1.0 / net0.dt)
 

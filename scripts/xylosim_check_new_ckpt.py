@@ -36,7 +36,7 @@ test = dst.root.test
 net = test_net(output='spikes', threshold_out=threshold_out)
 curr_ckpt = torch.load(ckpt_dir / checkpoint, map_location="cpu")
 
-all_rasters = birdcalledge.training.build_all_rasters_new(test, t_stop, net.dt, net.size_in)
+all_rasters = birdcalledge.data.build_all_rasters(test, t_stop, net.dt, net.size_in)
 all_rasters = np.array(all_rasters)
 
 net.load_state_dict(curr_ckpt["model_state"])

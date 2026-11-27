@@ -131,7 +131,7 @@ def main():
     net = test_net(output='spikes')
 
     print("Building rasters...", flush=True)
-    all_rasters = birdcalledge.training.build_all_rasters_new(group, t_stop, net.dt,
+    all_rasters = birdcalledge.data.build_all_rasters(group, t_stop, net.dt,
                                                               net.size_in)
     if args.limit is not None:
         all_rasters = all_rasters[:args.limit]

@@ -50,7 +50,7 @@ curr_ckpt = torch.load(ckpt_dir / checkpoint, map_location=device)
 
 """SETUP"""
 print("Building rasters...")
-all_rasters = birdcalledge.training.build_all_rasters_new(test, t_stop, net.dt, net.size_in)
+all_rasters = birdcalledge.data.build_all_rasters(test, t_stop, net.dt, net.size_in)
 
 # Move **once**
 all_rasters = all_rasters

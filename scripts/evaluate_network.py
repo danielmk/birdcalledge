@@ -64,9 +64,9 @@ y_true_train = np.zeros((species_train.shape[0]))
 y_true_train[species_train=='Ruddy Kingfisher'] = 1
 
 print("Building rasters...")
-all_rasters_test = birdcalledge.training.build_all_rasters_new(test, t_stop, net.dt, size_in=net.size_in)
+all_rasters_test = birdcalledge.data.build_all_rasters(test, t_stop, net.dt, size_in=net.size_in)
 
-all_rasters_train = birdcalledge.training.build_all_rasters_new(train, t_stop, net.dt, size_in=net.size_in)
+all_rasters_train = birdcalledge.data.build_all_rasters(train, t_stop, net.dt, size_in=net.size_in)
 
 all_rasters_train = all_rasters_train[:n_train, :, :]
 

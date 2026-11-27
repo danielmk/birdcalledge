@@ -174,7 +174,7 @@ def main():
 
     with tables.open_file(dataset_path, mode="r") as dst:
         group = dst.root.__getattr__(args.group)
-        rasters = np.array(birdcalledge.training.build_all_rasters_new(
+        rasters = np.array(birdcalledge.data.build_all_rasters(
             group, args.t_stop, net.dt, net.size_in))
 
     if args.limit is not None:

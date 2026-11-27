@@ -68,11 +68,11 @@ for m in net.seq:
         print(f'Min: {m.weight.min()}; Max: {m.weight.max()}')
 
 print("Building rasters...")
-all_rasters = xylo.training.build_all_rasters_new(train, t_stop, net.dt, net.size_in).to(device)
+all_rasters = xylo.data.build_all_rasters(train, t_stop, net.dt, net.size_in).to(device)
 n_steps = all_rasters.shape[1]
 
 print("Building labels...")
-all_labels = xylo.training.build_all_labels_new(train, species, n_steps, net.dt, net.size_out, label_amplitude=1.0).to(device)
+all_labels = xylo.data.build_all_labels(train, species, n_steps, net.dt, net.size_out, label_amplitude=1.0).to(device)
 
 print("Labels Done.")
 
@@ -87,7 +87,7 @@ for epoch in range(2001):
     
     net.qat_alpha = min(1.0, epoch / qat_warmup)
 
-    batch_idc = xylo.training.sample_batch(batch_size, signal_idx, noise_idx)
+    batch_idc = xylo.sampling.sample_batch(batch_size, signal_idx, noise_idx)
 
     rasters, labels = all_rasters[batch_idc], all_labels[batch_idc]
 

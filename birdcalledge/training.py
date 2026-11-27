@@ -14,28 +14,19 @@ from dataclasses import dataclass, field
 from typing import Optional, Callable
 from pathlib import Path
 import tables
-import pdb
+
+from .data import (TARGET_SPECIES, NOISE_SPECIES, CONTEXT_SPECIES, is_target,
+                   build_all_rasters, build_all_labels)
+from .losses import (pooled_scores, detection_loss, activity_loss,
+                     activity_report, batch_rates)
+from .sampling import (negative_strata, load_species_weights,
+                       species_sampling_weights, plan_negative_counts,
+                       sample_batch)
 
 _DATA_DIR = Path(__file__).parent.parent / 'data'
 _CHECKPOINTS_DIR = _DATA_DIR / 'checkpoints'
 _LOSS_DIR = _DATA_DIR / 'loss'
 _DATASET_PATH = _DATA_DIR / 'dataset_split.h5'
-
-TARGET_SPECIES = 'Ruddy Kingfisher'
-
-# the three kinds of negative, told apart by the species string
-NOISE_SPECIES = 'None'              # background windows, process_noise_extraction.py
-CONTEXT_SPECIES = 'Context noise'   # process_context_negatives.py
-
-
-def is_target(species, target_species=TARGET_SPECIES):
-    """Positive samples, as a boolean mask or scalar.
-
-    Negatives used to be noise only, stored with the species "None", so code
-    tested for that string. The multi-species negatives keep their own species
-    name, so a negative is now anything that is not the target.
-    """
-    return np.asarray(species) == target_species
 
 
 @dataclass
@@ -278,9 +269,9 @@ def train(cfg: TrainingConfig):
               f"rate_weight {cfg.rate_weight}, tail_weight {cfg.tail_weight} "
               f"above {cfg.tail_k} spikes/timestep", flush=True)
 
-    all_rasters = build_all_rasters_new(train_data, cfg.t_stop, net.dt, net.size_in).to(device)
+    all_rasters = build_all_rasters(train_data, cfg.t_stop, net.dt, net.size_in).to(device)
     n_steps = all_rasters.shape[1]
-    all_labels = build_all_labels_new(train_data, species, n_steps, net.dt, net.size_out,
+    all_labels = build_all_labels(train_data, species, n_steps, net.dt, net.size_out,
                                       label_amplitude=cfg.label_amplitude).to(device)
 
     if cfg.balanced_init and cfg.checkpoint_path is None:
@@ -294,7 +285,7 @@ def train(cfg: TrainingConfig):
             val_group = vst.root._f_get_child(cfg.validate_group)
             val_species = np.array([s.decode() if isinstance(s, bytes) else s
                                     for s in val_group.samples.col("species")])
-            val_rasters = build_all_rasters_new(
+            val_rasters = build_all_rasters(
                 val_group, cfg.t_stop, net.dt, net.size_in).to(device)
         val_is_pos = torch.from_numpy(is_target(val_species)).to(device)
         print(f"held-out {cfg.validate_dataset}/{cfg.validate_group}: "
@@ -389,54 +380,6 @@ def train(cfg: TrainingConfig):
     _LOSS_DIR.mkdir(exist_ok=True)
     np.save(_LOSS_DIR / f'{cfg.run_name}_loss.npy', loss_t)
 
-rng = np.random.default_rng()
-
-def build_all_rasters(train, t_stop, dt, size_in):
-    n = train.spike_times.nrows
-    n_steps = int(t_stop / dt)
-
-    rasters_np = np.zeros((n, n_steps, size_in), dtype=np.float32)
-
-    for i in range(n):
-        event = TSEvent(
-            times=train.spike_times[i],
-            channels=train.spike_channels[i],
-            t_start=0.0,
-            t_stop=t_stop
-        )
-
-        rasters_np[i] = event.raster(
-            dt, t_start=0.0, t_stop=t_stop, add_events=True
-        )
-
-    return torch.from_numpy(rasters_np)
-
-def build_all_rasters_new(train, t_stop, dt, size_in):
-    n = train.spike_times.nrows
-
-    first_event = TSEvent(
-        times=train.spike_times[0],
-        channels=train.spike_channels[0],
-        t_start=0.0,
-        t_stop=t_stop
-    )
-
-    first_raster = first_event.raster(dt, t_start=0.0, t_stop=t_stop, add_events=True)
-    n_steps = first_raster.shape[0]
-
-    rasters_np = np.zeros((n, n_steps, size_in), dtype=np.float32)
-    rasters_np[0] = first_raster
-
-    for i in range(1, n):
-        event = TSEvent(
-            times=train.spike_times[i],
-            channels=train.spike_channels[i],
-            t_start=0.0,
-            t_stop=t_stop
-        )
-        rasters_np[i] = event.raster(dt, t_start=0.0, t_stop=t_stop, add_events=True)
-
-    return torch.from_numpy(rasters_np)
 
 
 def apply_balanced_init(net, batch, target=1.0, iters=4):
@@ -489,139 +432,6 @@ def apply_balanced_init(net, batch, target=1.0, iters=4):
           f"{', '.join(report)} (target {target})", flush=True)
 
 
-def build_all_labels(train, species, t_stop, dt, size_out, label_amplitude=1.0):
-    n = train.samples.nrows
-    n_steps = int(t_stop / dt)
-
-    labels = torch.zeros((n, n_steps, size_out), dtype=torch.float32)
-
-    for i, sample in enumerate(train.samples):
-        if not is_target(species[i]):
-            continue
-
-        start = int(1 / dt)
-        stop = start + int(sample["call_duration"] / dt)
-        labels[i, start:stop, 0] = label_amplitude
-
-    return labels
-
-def build_all_labels_new(train, species, n_steps, dt, size_out, label_amplitude=1.0):
-    n = train.samples.nrows
-
-    labels = torch.zeros((n, n_steps, size_out), dtype=torch.float32)
-
-    for i, sample in enumerate(train.samples):
-        if not is_target(species[i]):
-            continue
-
-        start = int(1 / dt)
-        stop = start + int(sample["call_duration"] / dt)
-
-        stop = min(stop, n_steps)  # ✅ prevent overflow
-
-        labels[i, start:stop, 0] = label_amplitude
-
-    return labels
-
-def pooled_scores(output, onset_idx, pos_steps, k):
-    """The two statistics the loss works on, both pooled over time.
-
-    `peak` is the maximum over the whole window. That is exactly what the
-    deployment rule reads: `fired()` counts readout spikes, and with
-    min_spikes=1 a sample fires if the membrane potential crosses the threshold
-    at any single timestep. It is therefore the right score for a negative,
-    where one excursion anywhere is one false positive.
-
-    `window` is the mean of the k largest timesteps between the onset and the
-    end of the latency budget. A positive is scored on that instead of on the
-    whole window for two reasons: the detection has to arrive while the call is
-    still happening, not two seconds later, and a hard maximum would hand the
-    gradient to a single timestep, which early in training is as likely to be a
-    noise peak as the call.
-    """
-    v = output[..., 0]                                   # (batch, timesteps)
-
-    peak = v.max(dim=1).values
-
-    window = v[:, onset_idx:onset_idx + pos_steps]
-    k = min(k, window.shape[1])
-    window = window.topk(k, dim=1).values.mean(dim=1)
-
-    return window, peak
-
-
-def detection_loss(output, labels, is_pos, cfg, onset_idx, pos_steps):
-    """Margin loss on the pooled readout, optionally with a ranking term.
-
-    The deployed decision is a threshold on a time-pooled score, so that is what
-    is trained here: positives are pushed above theta + margin, negatives below
-    theta - margin. 'ranking' adds a pairwise term that asks every positive to
-    outscore every negative, which is what a swept threshold actually reads and
-    which puts most of the gradient on whichever negatives currently score
-    highest, without having to name them in advance.
-
-    A fraction of the original MSE is kept because a pure margin or ranking term
-    fixes only the ordering, and both QAT and the fixed hardware threshold need
-    the absolute scale of the readout to stay where it is.
-    """
-    window_score, peak_score = pooled_scores(output, onset_idx, pos_steps, cfg.pos_pool_k)
-
-    theta, margin = cfg.score_threshold, cfg.margin
-    pos, neg = window_score[is_pos], peak_score[~is_pos]
-
-    terms = []
-    if pos.numel():
-        terms.append(torch.relu(theta + margin - pos).pow(2).mean())
-    if neg.numel():
-        terms.append(cfg.neg_weight * torch.relu(neg - theta + margin).pow(2).mean())
-
-    if cfg.loss == 'ranking' and pos.numel() and neg.numel():
-        gap = pos[:, None] - neg[None, :]
-        terms.append(cfg.rank_weight * torch.relu(2 * margin - gap).pow(2).mean())
-
-    if not terms:
-        raise ValueError("batch holds neither positives nor negatives")
-
-    loss = torch.stack(terms).sum()
-
-    if cfg.mse_weight > 0:
-        loss = loss + cfg.mse_weight * torch.nn.functional.mse_loss(output, labels)
-
-    return loss, window_score, peak_score
-
-
-def activity_loss(spikes, cfg):
-    """Hold the hidden layers in the firing regime the chip reproduces.
-
-    Two terms, doing different jobs. The L1 charges for every spike, which is
-    what costs energy on the device. The tail term charges only for counts
-    above ``tail_k``, so it is free in the regime where XyloSim and the float
-    model agree and grows quadratically where they come apart.
-
-    The readout is left out. Its firing is the answer, not overhead, and
-    penalising it would pull directly against detection.
-    """
-    terms = []
-    if cfg.rate_weight > 0:
-        terms.append(cfg.rate_weight
-                     * torch.stack([s.mean() for s in spikes]).sum())
-    if cfg.tail_weight > 0:
-        terms.append(cfg.tail_weight
-                     * torch.stack([torch.relu(s - cfg.tail_k).pow(2).mean()
-                                    for s in spikes]).sum())
-
-    return torch.stack(terms).sum() if terms else None
-
-
-def activity_report(spikes):
-    """Mean rate and tail fraction per layer, for the log."""
-    with torch.no_grad():
-        rates = [s.mean().item() for s in spikes]
-        tail = max((s > 4).float().mean().item() for s in spikes)
-
-    return f' | rate {sum(rates) / len(rates):.2f} last {rates[-1]:.2f} tail {100 * tail:.1f}%'
-
-
 @torch.no_grad()
 def validate(net, rasters, is_pos, cfg, onset_idx, pos_steps, batch=256):
     """Detection rates on a held-out split, scored exactly as the batch is.
@@ -648,115 +458,6 @@ def validate(net, rasters, is_pos, cfg, onset_idx, pos_steps, batch=256):
 
     return tpr, tnr, 0.5 * (tpr + tnr)
 
-
-def batch_rates(peak_score, is_pos, threshold):
-    """Detection rates on this batch under the deployment rule, for the log.
-
-    Once the loss is a margin or a ranking term its value no longer says whether
-    the network detects anything, so the thing being optimised is printed too.
-    """
-    with torch.no_grad():
-        fired = peak_score >= threshold
-        tpr = fired[is_pos].float().mean().item() if is_pos.any() else float('nan')
-        fpr = fired[~is_pos].float().mean().item() if (~is_pos).any() else float('nan')
-
-    return f' | TPR: {100 * tpr:5.1f}% FPR: {100 * fpr:5.1f}%'
-
-
-def negative_strata(species, context_species=CONTEXT_SPECIES):
-    """The negatives, split into the three kinds that get sampled separately."""
-    other = (~is_target(species)
-             & (species != NOISE_SPECIES)
-             & (species != context_species))
-
-    return {
-        'noise': np.where(species == NOISE_SPECIES)[0],
-        'context': np.where(species == context_species)[0],
-        'species': np.where(other)[0],
-    }
-
-
-def load_species_weights(path):
-    """{species: weight} as written by process_species_weights.py."""
-    with open(path) as handle:
-        return {str(k): float(v) for k, v in json.load(handle).items()}
-
-
-def species_sampling_weights(species, idx, weights):
-    """Per-sample draw probabilities that give each species its weighted share.
-
-    The weights are per species, so each one is spread over however many samples
-    that species contributed: a species capped at 150 windows and one with 20 get
-    the share the weight asks for either way. A species the weight file does not
-    mention keeps a small floor rather than dropping out of training entirely.
-    """
-    if len(idx) == 0:
-        return None
-
-    names = species[idx]
-    w = np.array([weights.get(n, 0.0) for n in names], dtype=float)
-
-    if not np.any(w > 0):
-        return None
-
-    w = np.maximum(w, w[w > 0].min() * 1e-2)
-
-    counts = collections.Counter(names)
-    w = w / np.array([counts[n] for n in names], dtype=float)
-
-    return w / w.sum()
-
-
-def plan_negative_counts(n, strata, mix):
-    """How many negatives to draw from each stratum.
-
-    Strata that the dataset does not have are dropped and the remaining shares
-    renormalised, so a mix naming context negatives still works on a dataset
-    built before they existed.
-    """
-    live = {k: v for k, v in mix.items() if v > 0 and len(strata.get(k, ())) > 0}
-    if not live:
-        raise ValueError(f"none of the negative strata {list(mix)} hold any samples")
-
-    total = sum(live.values())
-    counts = {k: int(n * v / total) for k, v in live.items()}
-
-    # integer division leaves a few draws over, which go to the largest shares
-    order = sorted(live, key=lambda k: -live[k])
-    for i in range(n - sum(counts.values())):
-        counts[order[i % len(order)]] += 1
-
-    return counts
-
-
-def sample_batch(batch_size, signal_idx, strata, generator=None, mix=None, neg_p=None):
-    """Half positives, half negatives drawn stratum by stratum.
-
-    Weighted strata are drawn with replacement: without it, taking a few hundred
-    draws out of a pool of a few thousand exhausts the heavily weighted species
-    and the realised mix drifts away from the weights that were asked for.
-    """
-    gen = generator if generator is not None else rng
-    half = batch_size // 2
-
-    if mix is None:
-        strata, mix = {'all': strata}, {'all': 1.0}
-    neg_p = neg_p or {}
-
-    sig = gen.choice(signal_idx, size=half, replace=len(signal_idx) < half)
-
-    noi = []
-    for name, count in plan_negative_counts(half, strata, mix).items():
-        pool, p = strata[name], neg_p.get(name)
-        if p is None:
-            noi.append(gen.choice(pool, size=count, replace=len(pool) < count))
-        else:
-            noi.append(gen.choice(pool, size=count, replace=True, p=p))
-
-    idx = np.concatenate([sig] + noi).astype(np.int64)
-    gen.shuffle(idx)
-
-    return torch.as_tensor(idx)
 
 def save_checkpoint(
     path,

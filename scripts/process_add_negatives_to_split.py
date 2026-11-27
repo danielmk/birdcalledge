@@ -25,7 +25,7 @@ The output is a new file, dataset_split.h5 is never modified:
     /validation  the held-out remainder
 
 Negatives keep their real species name, so training code must treat anything
-that is not the target species as a negative. birdcalledge.training.is_target
+that is not the target species as a negative. birdcalledge.data.is_target
 does that; the train_*.py scripts need the same change.
 
 @author: Daniel

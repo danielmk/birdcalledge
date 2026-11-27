@@ -61,7 +61,7 @@ curr_ckpt = torch.load(ckpt_dir / checkpoint, map_location=device)
 
 net = test_net(output='spikes').to(device)
 
-all_rasters_test = birdcalledge.training.build_all_rasters_new(test, t_stop, net.dt, size_in=net.size_in)
+all_rasters_test = birdcalledge.data.build_all_rasters(test, t_stop, net.dt, size_in=net.size_in)
 
 all_rasters_test = np.array(all_rasters_test)
 

@@ -42,9 +42,9 @@ SHAPES = {
 }
 
 
-def config_for(name, n_epochs=251, validate_every=10):
+def config_for(name, n_epochs=251, validate_every=10, run_name=None):
     return TrainingConfig(
-        run_name        = f'synnetqatv12_{name}',
+        run_name        = run_name or f'synnetqatv12_{name}',
         net_fn          = SHAPES[name],
         dataset_path    = 'dataset_split_context.h5',
         checkpoint_path = None,          # from scratch
@@ -84,12 +84,17 @@ def main():
                     choices=list(SHAPES) + ['all'])
     ap.add_argument('--n-epochs', type=int, default=251)
     ap.add_argument('--validate-every', type=int, default=10)
+    ap.add_argument('--run-name', default=None,
+                    help='override the run name. Give a smoke run its own, or '
+                         'it writes over the checkpoints of a real run of the '
+                         'same shape.')
     args = ap.parse_args()
 
     names = list(SHAPES) if args.which == 'all' else [args.which]
     for name in names:
         print(f"\n{'=' * 70}\n{name}\n{'=' * 70}", flush=True)
-        train(config_for(name, args.n_epochs, args.validate_every))
+        train(config_for(name, args.n_epochs, args.validate_every,
+                         args.run_name))
 
 
 if __name__ == '__main__':
