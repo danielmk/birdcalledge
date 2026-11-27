@@ -51,6 +51,13 @@ class TrainingConfig:
     quality_threshold: int = 1    # signal samples require quality_rating > quality_threshold
     lr_scheduler: Optional[str] = None   # None or 'cosine' (CosineAnnealingLR, stepped once per epoch)
     scheduler_t_max: int = 2000          # T_max for the cosine schedule
+    # Epochs to hold the learning rate at lr before the cosine starts. Decaying
+    # from epoch 0 while qat_alpha ramps up means the quantization perturbation
+    # grows exactly as the capacity to adapt to it shrinks: at qat_warmup 1500
+    # of 2500 epochs, alpha reaches 1.0 where cosine has already taken lr to 35%
+    # of its starting value. Set this to qat_warmup to hold lr flat through the
+    # ramp and anneal only once the network is training fully quantized.
+    scheduler_hold: int = 0
     batch_seed: int = 0                  # seeds the batch-sampling RNG so training is reproducible
     dataset_path: Optional[str] = None   # filename in data/; default dataset_split.h5. Use
                                          # dataset_split_negatives.h5 to train against the
@@ -305,6 +312,11 @@ def train(cfg: TrainingConfig):
         scheduler = None
     elif cfg.lr_scheduler == 'cosine':
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=cfg.scheduler_t_max)
+        if cfg.scheduler_hold > 0:
+            flat = torch.optim.lr_scheduler.ConstantLR(
+                optimizer, factor=1.0, total_iters=cfg.scheduler_hold)
+            scheduler = torch.optim.lr_scheduler.SequentialLR(
+                optimizer, [flat, scheduler], milestones=[cfg.scheduler_hold])
     else:
         raise ValueError(f"Unknown lr_scheduler: {cfg.lr_scheduler}")
 
