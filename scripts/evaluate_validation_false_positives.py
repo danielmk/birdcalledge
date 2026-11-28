@@ -17,6 +17,11 @@ firing. The full window is therefore the primary measure here; the 1 s-onward
 number is printed as well, since that is the one directly comparable with the
 test-set figures.
 
+Half of those 69 labels name birds that do not occur in Okinawa: BirdNET ran over
+its whole global species set with no location filter, so it answers an ambiguous
+local sound with whatever fits best worldwide. Pass --okinawa-only to drop them,
+which is what the per-species figure should report. See birdcalledge.okinawa.
+
 @author: Daniel
 """
 
@@ -143,6 +148,12 @@ def main():
     parser.add_argument("--sweep-spikes", type=int, nargs="+", default=None,
                         help="report FP rate and target TPR for each of these "
                              "spike counts and exit, without writing a figure")
+    parser.add_argument("--okinawa-only", action="store_true",
+                        help="drop clips whose BirdNET label names a species that "
+                             "does not occur in Okinawa. BirdNET ran without a "
+                             "location filter, so such a label is a misidentification "
+                             "of some local sound and a per-species rate against it "
+                             "is not a statement about that species")
     args = parser.parse_args()
 
     data = np.load(args.input_file, allow_pickle=True)
@@ -165,6 +176,14 @@ def main():
         print(f"note: {n} of {len(y_true)} samples deployed", flush=True)
 
     y_true, species = y_true[:n], species[:n]
+
+    if args.okinawa_only:
+        keep = birdcalledge.okinawa.okinawa_mask(species)
+        dropped = sorted(set(species[~keep]))
+        print(f"off-range labels dropped: {int((~keep).sum())} of {n} clips across "
+              f"{len(dropped)} species that do not occur in Okinawa", flush=True)
+        output, y_true, species = output[keep], y_true[keep], species[keep]
+        n = len(species)
 
     target = species == TARGET_SPECIES
 
@@ -211,6 +230,8 @@ def main():
     out_stem = args.input_file.stem.replace('accelerate_time_deployment_', 'false_positives_')
     if args.min_spikes != 1:
         out_stem += f'_min{args.min_spikes}'  # keep the settings side by side
+    if args.okinawa_only:
+        out_stem += '_okinawa'
 
     np.savez(results_dir / f'{out_stem}.npz',
              species=names, fp_rate=species_rates, n_samples=counts,

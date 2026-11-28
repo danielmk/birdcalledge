@@ -15,6 +15,7 @@ from typing import Optional, Callable
 from pathlib import Path
 import tables
 
+from . import okinawa
 from .data import (TARGET_SPECIES, NOISE_SPECIES, CONTEXT_SPECIES, is_target,
                    build_all_rasters, build_all_labels)
 from .losses import (pooled_scores, detection_loss, activity_loss,
@@ -85,6 +86,12 @@ class TrainingConfig:
     negative_mix: Optional[dict] = None
     species_weights: Optional[str] = None  # filename in data/, from process_species_weights.py
     context_species: str = CONTEXT_SPECIES
+    # Treat the species that do not occur in Okinawa as one class when weighting
+    # the species negatives. Their clips are real local audio and stay in, but
+    # their labels are BirdNET misidentifications -- 2453 of the 5948 species
+    # negatives carry one -- so weighting them per species weights by the shape
+    # of BirdNET's errors instead of by what is out there. See okinawa.py.
+    pool_off_range_species: bool = False
 
     # ---- activity regularisation ------------------------------------------
     # The margin and ranking terms are hinges on a score with no upper bound, so
@@ -236,7 +243,15 @@ def train(cfg: TrainingConfig):
             raise ValueError("species_weights needs negative_mix, so the weights apply "
                              "to the species stratum and not to the background windows")
         weights = load_species_weights(_DATA_DIR / cfg.species_weights)
-        neg_p['species'] = species_sampling_weights(species, strata['species'], weights)
+        neg_p['species'] = species_sampling_weights(
+            species, strata['species'], weights,
+            pool_off_range=cfg.pool_off_range_species)
+
+    if cfg.pool_off_range_species:
+        counts = okinawa.summarise(species[strata['species']])
+        print(f"  pooling {counts.get('no', 0)} off-range species negatives into "
+              f"one class, leaving {counts.get('yes', 0) + counts.get('nonbird', 0)} "
+              f"weighted by species", flush=True)
 
     for name, count in plan_negative_counts(cfg.batch_size // 2, strata, mix).items():
         print(f"  negatives '{name}': {len(strata[name])} available, {count} per batch"

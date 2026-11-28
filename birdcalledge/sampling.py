@@ -14,6 +14,7 @@ import json
 import numpy as np
 import torch
 
+from . import okinawa
 from .data import CONTEXT_SPECIES, NOISE_SPECIES, is_target
 
 # The fallback draw when a caller passes no generator. Training passes its
@@ -39,18 +40,29 @@ def load_species_weights(path):
         return {str(k): float(v) for k, v in json.load(handle).items()}
 
 
-def species_sampling_weights(species, idx, weights):
+def species_sampling_weights(species, idx, weights, pool_off_range=False):
     """Per-sample draw probabilities that give each species its weighted share.
 
     The weights are per species, so each one is spread over however many samples
     that species contributed: a species capped at 150 windows and one with 20 get
     the share the weight asks for either way. A species the weight file does not
     mention keeps a small floor rather than dropping out of training entirely.
+
+    With pool_off_range, the species BirdNET could not have heard in Okinawa are
+    treated as a single class instead of as themselves. Their clips are real
+    local sound and belong in training, but their *names* are misidentifications,
+    so weighting them by species prevalence weights by the shape of BirdNET's
+    errors. See birdcalledge.okinawa.
     """
     if len(idx) == 0:
         return None
 
     names = species[idx]
+
+    if pool_off_range:
+        names = okinawa.pool_off_range(names)
+        weights = okinawa.pool_weights(weights)
+
     w = np.array([weights.get(n, 0.0) for n in names], dtype=float)
 
     if not np.any(w > 0):
