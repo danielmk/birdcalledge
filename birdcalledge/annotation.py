@@ -366,6 +366,27 @@ class Annotation:
     def count(self, label='call'):
         return sum(1 for e in self.events if e['label'] == label)
 
+    def overlapping(self, labels=('call',)):
+        """The marks that overlap at least one other mark.
+
+        How often two Ruddy Kingfishers call over each other is worth knowing
+        in its own right: a detector with a single readout reports that a
+        kingfisher is calling, not how many, so every such pair is a call the
+        system cannot be asked to find. Counting them is what turns that from
+        a hand-wave into a stated limitation.
+        """
+        ev = sorted((e for e in self.events if e['label'] in labels),
+                    key=lambda e: e['t_start'])
+        hit = set()
+        for i, a in enumerate(ev):
+            for b in ev[i + 1:]:
+                if b['t_start'] >= a['t_stop']:
+                    break
+                hit.add(id(a))
+                hit.add(id(b))
+
+        return [e for e in ev if id(e) in hit]
+
     def call_periods(self, labels=('call',), gap=0.0):
         """The marked calls merged into stretches, for scoring a detector.
 
@@ -597,6 +618,10 @@ def coverage_table(out_dir):
             'fraction_examined': a.fraction_examined,
             'calls': a.count('call'), 'uncertain': a.count('uncertain'),
             'other': a.count('other'),
+            # what a single-readout detector can be scored against, and how
+            # many calls are lost to another call happening at the same time
+            'periods': len(a.call_periods()),
+            'overlapping': len(a.overlapping()),
         })
 
     return pd.DataFrame(rows)
