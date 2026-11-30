@@ -5,6 +5,7 @@ from . import config
 from . import features
 from . import datastructure
 from . import data
+from . import folds
 from . import okinawa
 from . import annotation
 from . import losses

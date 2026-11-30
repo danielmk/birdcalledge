@@ -44,6 +44,7 @@ import numpy as np
 import pandas as pd
 
 from . import config
+from . import folds
 
 #: what a marked event can be called. 'call' is a Ruddy Kingfisher call the
 #: annotator is sure of; 'uncertain' is one they are not, and is reported
@@ -60,50 +61,16 @@ CALL_BAND = (1200.0, 2500.0)
 
 FILENAME_RE = re.compile(r'([A-Za-z0-9]+)_(\d{8})_(\d{6})')
 
-#: The 20 OKEON sites that hold usable calls, split into five groups of
-#: roughly equal size for site-grouped cross-validation. Splitting by sample,
-#: or even by recording, leaves the same territory on both sides: a Ruddy
-#: Kingfisher holds a territory, so a site recorded across eight years is
-#: plausibly the same bird, and a model tested that way is not being asked to
-#: generalise to anywhere new. Groups are whole sites for that reason.
-#:
-#: Built greedily from the quality 2+ call counts, largest site first into
-#: whichever group was smallest, which balances them to within 4%:
-#: 446, 437, 445, 441, 431 calls. GENKAOP, HEIWAOP and OYAMAOP are left out
-#: because they hold no call rated 2 or better; they can still serve as
-#: negatives.
-SITE_FOLDS = (
-    ('OISTFR', 'SUEYOSHIFR', 'SENBARUOP', 'OISTOP'),                # 446 calls
-    ('TAKEYANBARUF', 'UEHARAFR', 'SEFAFR', 'CHATANOP'),             # 437
-    ('KEMINFR', 'GESASHIOP', 'MANABIFR', 'YACHOOP'),                # 445
-    ('NAGOFR', 'KATSUUDAKEFR', 'NAKAGUSUKUFR', 'TAMAGUSUKUFR'),     # 441
-    ('YONAFR', 'OKUFR', 'KURASHIKIOP', 'HENTONAOP'),                # 431
-)
+#: The site-grouped folds, re-exported so that the annotation scripts can keep
+#: asking this module for them. They are defined in birdcalledge.folds, which
+#: the dataset builder uses too.
+SITE_FOLDS = folds.SITE_FOLDS
+CONTINUOUS_FOLD = folds.CONTINUOUS_FOLD
+fold_sites = folds.fold_sites
+site_fold = folds.site_fold
 
-#: The group whose recordings get annotated end to end for the continuous
-#: evaluation. Fold 2 (0-based) holds four separate localities and a mix of
-#: forest and open sites, and nothing in it has been looked at during
-#: development -- unlike fold 4, which holds YONAFR and KURASHIKIOP, the two
-#: recordings every threshold sweep so far has been eyeballed on.
-CONTINUOUS_FOLD = 2
-
-
-def fold_sites(fold):
-    """The sites held out by one fold, by its index into SITE_FOLDS."""
-    if not 0 <= fold < len(SITE_FOLDS):
-        raise ValueError(f"fold must be 0..{len(SITE_FOLDS) - 1}, not {fold}")
-
-    return list(SITE_FOLDS[fold])
-
-
-def site_fold(site):
-    """Which fold a site belongs to, or None if it holds no usable call."""
-    for i, sites in enumerate(SITE_FOLDS):
-        if site in sites:
-            return i
-
-    return None
-
+#: bumped when the JSON gains or changes a field, so an older reader can say
+#: so rather than quietly ignoring what it does not understand
 FORMAT_VERSION = 1
 
 
