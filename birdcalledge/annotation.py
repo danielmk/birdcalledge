@@ -202,16 +202,25 @@ class CallEnvelope:
     def threshold(self, k=4.0):
         return self.median + k * self.mad
 
-    def runs(self, k=4.0):
+    def runs(self, k=4.0, bridge=0.08):
         """(start, stop) of every stretch standing above the threshold.
+
+        Runs closer together than bridge seconds are joined. A kingfisher call
+        is one sound, but its envelope dips: the amplitude wavers enough
+        part-way through that it drops under the threshold for a few tens of
+        milliseconds and the call arrives here as two runs with a notch
+        between them. A click landing in that notch would then snap to
+        whichever half is nearer rather than to the call. Bridging treats a
+        brief dip as part of the sound, which is what it is.
 
         Scanning the whole recording costs more than a keystroke should, and
         the threshold does not move while a file is open, so the answer is
         kept. Starts are held separately as an array, to find the runs near a
         time by bisection instead of by filtering the list.
         """
-        if k in self._runs:
-            return self._runs[k]
+        key = (k, bridge)
+        if key in self._runs:
+            return self._runs[key]
 
         above = self.env > self.threshold(k)
         out = []
@@ -219,26 +228,41 @@ class CallEnvelope:
             edges = np.flatnonzero(np.diff(above.astype(np.int8)))
             starts = np.r_[0, edges + 1][np.r_[above[0], above[edges + 1]]]
             stops = np.r_[edges + 1, len(above)][np.r_[above[edges], above[-1]]]
-            out = [(a / self.rate, b / self.rate) for a, b in zip(starts, stops)]
+            out = merge_intervals(
+                [(a / self.rate, b / self.rate) for a, b in zip(starts, stops)],
+                gap=bridge)
 
-        self._runs[k] = out
+        self._runs[key] = out
         self._starts = {**getattr(self, '_starts', {}),
-                        k: np.array([a for a, _ in out])}
+                        key: np.array([a for a, _ in out])}
 
         return out
 
-    def refine(self, t_start, t_stop, k=4.0, max_gap=1.0, search=4.0):
+    def refine(self, t_start, t_stop, k=4.0, max_gap=1.0, search=4.0,
+               min_duration=0.08, bridge=0.08, fallback_duration=0.35):
         """Tighten a coarse interval onto the sound it points at.
 
         Returns the interval unchanged when nothing within max_gap of it
         clears the threshold, which is the honest answer for a BirdNET
         candidate that is only noise.
+
+        When the nearest run is shorter than min_duration the envelope has not
+        found the call, and a window of fallback_duration is placed on the
+        caller's own interval instead. A faint call need not clear a threshold
+        set four robust deviations above the noise: the first annotated
+        recording holds one at 307.0 s that a person saw plainly in the
+        spectrogram and whose envelope pokes over the line for four
+        milliseconds, at 1.01 times the threshold. Snapping to that gives a
+        sliver, and widening the sliver only gives a shorter sliver. Marking
+        roughly where the person clicked, at about the width of a real call,
+        is both more useful and more honest -- the edges are then admittedly
+        nominal rather than measured, and the annotator can drag them.
         """
         t_start, t_stop = float(t_start), float(t_stop)
         mid = 0.5 * (t_start + t_stop)
 
-        runs = self.runs(k)
-        starts = self._starts[k]
+        runs = self.runs(k, bridge)
+        starts = self._starts[(k, bridge)]
         lo = int(np.searchsorted(starts, mid - search))
         hi = int(np.searchsorted(starts, mid + search))
         near = [(a, b) for a, b in runs[max(0, lo - 1):hi + 1]
@@ -256,6 +280,10 @@ class CallEnvelope:
             if min(gap) > max_gap:
                 return t_start, t_stop
             a, b = near[int(np.argmin(gap))]
+
+        if b - a < min_duration:
+            a = mid - fallback_duration / 2
+            b = mid + fallback_duration / 2
 
         return float(a), float(b)
 
@@ -337,6 +365,22 @@ class Annotation:
 
     def count(self, label='call'):
         return sum(1 for e in self.events if e['label'] == label)
+
+    def call_periods(self, labels=('call',), gap=0.0):
+        """The marked calls merged into stretches, for scoring a detector.
+
+        Two Ruddy Kingfishers answering each other overlap, and the marks
+        record that because it is what happened. A detector with one readout
+        cannot: it says "a kingfisher is calling now", not how many. Recall
+        therefore has to be counted against these merged stretches, or two
+        birds calling at once would be scored as one hit and one miss however
+        well the network did.
+
+        The marks stay the biological record -- call counts, call rates, how
+        many birds are present. This is only the denominator for detection.
+        """
+        return merge_intervals([(e['t_start'], e['t_stop']) for e in self.events
+                                if e['label'] in labels], gap=gap)
 
     # -- coverage --------------------------------------------------------
 
