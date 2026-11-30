@@ -674,11 +674,32 @@ def main():
                    help='do not load BirdNET at all, for a blind pass')
     p.add_argument('--annotator', default=None, help='recorded in the JSON')
     p.add_argument('--page', type=float, default=PAGE_SECONDS)
+    p.add_argument('--include-done', action='store_true',
+                   help='keep recordings already ticked done in the queue. By '
+                        'default they are skipped, since a session resumed the '
+                        'next day should open the next unfinished recording '
+                        'rather than make you tab past the finished ones')
     args = p.parse_args()
 
     queue = []
     if args.queue is not None:
         queue = list(pd.read_csv(args.queue)['filename'])
+
+        if not args.include_done:
+            done = []
+            for name in list(queue):
+                path = ann.annotation_path(name, args.out_dir)
+                if path.exists() and ann.Annotation.load(path).complete:
+                    done.append(name)
+                    queue.remove(name)
+            if done:
+                print(f'skipping {len(done)} recording(s) already done, '
+                      f'{len(queue)} left', flush=True)
+        if not queue:
+            print('every recording in the queue is done.')
+            print(ann.coverage_table(args.out_dir).to_string(index=False))
+            return
+
     if args.recording:
         queue.insert(0, args.recording)
     if not queue:
