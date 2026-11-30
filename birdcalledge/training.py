@@ -50,6 +50,23 @@ class TrainingConfig:
     torch_seed: int = 65
     numpy_seed: int = 68
     quality_threshold: int = 1    # signal samples require quality_rating > quality_threshold
+
+    # Minimum signal-to-noise ratio, in dB, for a positive to be trained on.
+    #
+    # This is what quality_threshold used to stand in for, and it is a better
+    # handle. The hand rating did two jobs at once: level 0 says the sample is
+    # not a correctly aligned call, which only a person can judge, and levels 1
+    # to 3 say how loud it is, which is a measurement -- over 400 samples per
+    # level, measured SNR reproduces the second (quality 2+ against 1, AUC
+    # 0.94) and not the first (1 against 0, AUC 0.67). So correctness stays
+    # with the rating and difficulty moves here, where it is a number that can
+    # be stated in a methods section and varied in an experiment rather than a
+    # judgement baked into which samples exist.
+    #
+    # None trains on every positive the dataset holds. The old quality 2+ set
+    # sits at roughly 21 dB, which is the value to use to reproduce it.
+    # Ignored on a dataset with no snr_db array.
+    snr_threshold: Optional[float] = None
     lr_scheduler: Optional[str] = None   # None or 'cosine' (CosineAnnealingLR, stepped once per epoch)
     scheduler_t_max: int = 2000          # T_max for the cosine schedule
     # Epochs to hold the learning rate at lr before the cosine starts. Decaying
@@ -224,7 +241,19 @@ def train(cfg: TrainingConfig):
     species = train_data.samples.col("species")
     species = np.array([s.decode() if isinstance(s, bytes) else s for s in species])
 
-    signal_idx = np.where((q > cfg.quality_threshold) & is_target(species))[0]
+    keep = (q > cfg.quality_threshold) & is_target(species)
+
+    if cfg.snr_threshold is not None and 'snr_db' in train_data._v_children:
+        snr = train_data.snr_db[:]
+        dropped = int((keep & ~(snr > cfg.snr_threshold)).sum())
+        keep = keep & (snr > cfg.snr_threshold)
+        print(f"  SNR > {cfg.snr_threshold} dB drops {dropped} positives, "
+              f"keeping {int(keep.sum())}", flush=True)
+    elif cfg.snr_threshold is not None:
+        print(f"  warning: snr_threshold={cfg.snr_threshold} but "
+              f"{dataset_path.name} has no snr_db; ignoring it", flush=True)
+
+    signal_idx = np.where(keep)[0]
     noise_idx = np.where(~is_target(species))[0]
 
     print(f"{dataset_path.name}: {len(signal_idx)} signal, {len(noise_idx)} noise "
