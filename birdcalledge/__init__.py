@@ -6,6 +6,7 @@ from . import features
 from . import datastructure
 from . import data
 from . import okinawa
+from . import annotation
 from . import losses
 from . import sampling
 from . import training
