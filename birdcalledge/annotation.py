@@ -202,6 +202,24 @@ class CallEnvelope:
     def threshold(self, k=4.0):
         return self.median + k * self.mad
 
+    def snr(self, t_start, t_stop):
+        """How far the sound in [t_start, t_stop) stands above the noise, in dB.
+
+        The point of marking every call however faint is that difficulty
+        becomes a measured covariate rather than a judgement, so detection can
+        be reported against it. That only works if every mark carries this
+        number, and it has to be the same number for every annotator, which is
+        why it is read off the recording's own noise floor rather than asked
+        of the person marking.
+        """
+        i0 = int(float(t_start) * self.rate)
+        i1 = max(int(float(t_stop) * self.rate), i0 + 2)
+        chunk = self.env[max(0, i0):min(len(self.env), i1)]
+        if not len(chunk) or not self.median > 0:
+            return float('nan')
+
+        return float(20 * np.log10(chunk.max() / self.median))
+
     def runs(self, k=4.0, bridge=0.08):
         """(start, stop) of every stretch standing above the threshold.
 
@@ -587,17 +605,37 @@ def load_all(out_dir):
     return [Annotation.load(p) for p in sorted(out_dir.glob('*.json'))]
 
 
-def events_table(out_dir):
-    """One row per marked event, with the site and time of the recording."""
+def events_table(out_dir, with_snr=False, raw_root=None):
+    """One row per marked event, with the site and time of the recording.
+
+    with_snr opens each recording and measures how far every mark stands above
+    that recording's noise floor. It is off by default because it reads the
+    audio -- about a second per ten-minute file -- and most callers only want
+    the times. It is not stored in the annotation files: it is derived from
+    the audio and the envelope code, and a stored copy would quietly go stale
+    if either changed.
+    """
     rows = []
     for a in load_all(out_dir):
         site, when = parse_filename(a.filename)
-        for e in a.events:
-            rows.append({'filename': a.filename, 'site': site, 'datetime': when,
-                         'annotator': a.annotator, **e})
+        env = None
+        if with_snr and a.events:
+            import soundfile as sf
 
-    return pd.DataFrame(rows, columns=['filename', 'site', 'datetime', 'annotator',
-                                       't_start', 't_stop', 'label', 'note'])
+            x, sr = sf.read(str(recording_path(a.filename, raw_root)),
+                            dtype='float32', always_2d=True)
+            env = CallEnvelope(x.mean(axis=1), sr)
+        for e in a.events:
+            row = {'filename': a.filename, 'site': site, 'datetime': when,
+                   'annotator': a.annotator, **e}
+            if env is not None:
+                row['snr_db'] = env.snr(e['t_start'], e['t_stop'])
+            rows.append(row)
+
+    cols = ['filename', 'site', 'datetime', 'annotator',
+            't_start', 't_stop', 'label', 'note']
+
+    return pd.DataFrame(rows, columns=cols + (['snr_db'] if with_snr else []))
 
 
 def coverage_table(out_dir):
