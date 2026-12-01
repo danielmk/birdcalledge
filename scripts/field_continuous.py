@@ -198,10 +198,15 @@ def main():
     print(f"  input activity: {raster.sum(axis=1).mean():.2f} spikes/bin", flush=True)
 
     for ckpt, net_name in zip(args.checkpoint, args.net):
-        net = getattr(birdcalledge.nets, net_name)(
-            output='spikes', threshold_out=args.threshold_out)
-        net.load_state_dict(torch.load(ckpt_dir / ckpt, map_location="cpu")["model_state"])
-        net.qat_enabled, net.qat_alpha, net.qat_quantize_decay = True, 1.0, True
+        # load_trained restores the QAT state the checkpoint was saved in and
+        # checks the hidden layers against its fingerprint. This used to set
+        # QAT on at alpha 1.0 by hand, which is right only for a checkpoint
+        # that finished its QAT ramp with decay quantization on.
+        net = birdcalledge.nets.load_trained(
+            ckpt_dir / ckpt, output='spikes', threshold_out=args.threshold_out,
+            net_fn=net_name)
+        print(f"  {ckpt}: QAT {net.qat_state()}"
+              f"{' (from the training config)' if net.legacy_qat else ''}", flush=True)
 
         spikes = run_stream(net, raster, args.chunk)
         events, n_spikes = to_events(spikes, net_dt, args.event_gap)

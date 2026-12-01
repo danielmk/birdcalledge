@@ -15,7 +15,7 @@ from typing import Optional, Callable
 from pathlib import Path
 import tables
 
-from . import okinawa
+from . import nets, okinawa
 from .data import (TARGET_SPECIES, NOISE_SPECIES, CONTEXT_SPECIES, is_target,
                    build_all_rasters, build_all_labels)
 from .losses import (pooled_scores, detection_loss, activity_loss,
@@ -532,6 +532,21 @@ def save_checkpoint(
 
     if extra is not None:
         checkpoint.update(extra)
+
+    # The QAT state rides in model_state now that the fork keeps it in buffers;
+    # this copy is only so a person reading a checkpoint can see it at a glance.
+    if hasattr(model, 'qat_state'):
+        checkpoint["qat_state"] = model.qat_state()
+
+    # A fingerprint lets load_trained prove the network came back behaving as
+    # it did here. It must never cost the weights: if taking it fails, say so
+    # and save without it, since an unverified checkpoint beats a lost epoch.
+    net_fn = (checkpoint.get("config") or {}).get("net_fn")
+    if net_fn is not None:
+        try:
+            checkpoint["fingerprint"] = nets.fingerprint(net_fn, checkpoint["model_state"])
+        except Exception as err:                       # noqa: BLE001
+            print(f"  warning: no fingerprint for {Path(path).name}: {err}", flush=True)
 
     torch.save(checkpoint, path)
 
