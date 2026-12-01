@@ -5,6 +5,7 @@ Created on Wed Apr 29 11:05:40 2026
 @author: Daniel
 """
 
+import sys
 from rockpool.nn.networks import SynNet, SynNetQAT
 
 def synnetqatv2(output, threshold_out=1.0):
@@ -245,3 +246,51 @@ def synnetqatv12_control(output, threshold_out=1.0, learning_window=2.0):
     """
     return _bakeoff([128, 96, 64, 64, 64, 64], [2, 2, 4, 4, 8, 8], output,
                     threshold_out, learning_window)
+
+
+def load_trained(path, output='vmem', threshold_out=None, net_fn=None,
+                 epoch=None, map_location='cpu'):
+    """A trained network, restored in the state training left it in.
+
+    Quantization-aware training is held in three plain attributes --
+    qat_enabled, qat_quantize_decay and qat_alpha -- rather than in parameters
+    or buffers, so none of them is in the state dict. A network rebuilt from a
+    constructor and loaded with load_state_dict therefore comes back with QAT
+    switched off, evaluating the floating-point weights instead of the int8
+    grid the weights were trained onto. It runs, it produces plausible
+    numbers, and the numbers are wrong: on the tune fold v14 reads TPR 0.992
+    TNR 0.239 that way against its true TPR 0.933 TNR 0.805.
+
+    Everything needed to avoid that is already in the checkpoint, so this
+    reads it back: the network shape from config['net_fn'], the readout
+    threshold from config['score_threshold'], and the QAT state that the saved
+    epoch corresponds to. Prefer this over building a net by hand.
+
+    Pass net_fn, threshold_out or epoch to override what the checkpoint says,
+    which is only wanted for deliberately evaluating a checkpoint off its own
+    settings -- a float/QAT comparison, say.
+    """
+    import torch
+
+    ck = torch.load(path, map_location=map_location)
+    cfg = ck.get('config') or {}
+    if not isinstance(cfg, dict):
+        cfg = vars(cfg)
+
+    name = net_fn or cfg.get('net_fn')
+    if name is None:
+        raise ValueError(f"{path} records no net_fn; pass net_fn explicitly")
+    builder = getattr(sys.modules[__name__], name) if isinstance(name, str) else name
+
+    thr = threshold_out if threshold_out is not None else cfg.get('score_threshold', 1.0)
+    net = builder(output=output, threshold_out=thr)
+    net.load_state_dict(ck['model_state'])
+
+    net.qat_enabled = bool(cfg.get('qat_enabled', False))
+    net.qat_quantize_decay = bool(cfg.get('qat_quantize_decay', False))
+    warmup = cfg.get('qat_warmup', 0) or 0
+    at = ck.get('epoch', 0) if epoch is None else epoch
+    net.qat_alpha = (1.0 if not warmup else min(1.0, at / warmup)) if net.qat_enabled else 0.0
+    net.eval()
+
+    return net
