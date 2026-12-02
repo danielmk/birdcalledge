@@ -373,6 +373,7 @@ def train(cfg: TrainingConfig):
     batch_rng = np.random.default_rng(cfg.batch_seed)
 
     loss_t = []
+    history = []
     for epoch in range(cfg.n_epochs):
         if cfg.qat_warmup > 0:
             net.qat_alpha = min(1.0, epoch / cfg.qat_warmup)
@@ -430,11 +431,15 @@ def train(cfg: TrainingConfig):
                                      onset_idx, pos_steps)
             held_out = (f' | held-out TPR {100 * tpr:5.1f}% TNR {100 * tnr:5.1f}% '
                         f'bal {bal:.3f}')
+            history.append({'epoch': epoch, 'loss': this_loss,
+                            'lr': optimizer.param_groups[0]['lr'],
+                            'qat_alpha': float(getattr(net, 'qat_alpha', 0.0)),
+                            'tpr': tpr, 'tnr': tnr, 'bal': bal})
+            _write_history(cfg, loss_t, history)
 
         print(f'Epoch: {epoch} | Loss: {this_loss}{rates} | LR: {optimizer.param_groups[0]["lr"]:.2e} | Global scale: {net.global_scale} | Output scale: {net.output_scale}{held_out}')
 
-    _LOSS_DIR.mkdir(exist_ok=True)
-    np.save(_LOSS_DIR / f'{cfg.run_name}_loss.npy', loss_t)
+    _write_history(cfg, loss_t, history)
 
 
 
@@ -489,6 +494,23 @@ def apply_balanced_init(net, batch, target=1.0, iters=4):
 
 
 @torch.no_grad()
+def _write_history(cfg, loss_t, history):
+    """The loss and the held-out rates so far, rewritten at every validation.
+
+    The held-out line used to exist only in the terminal, so when the terminal
+    closed the learning curve went with it -- v14's had to be rebuilt from its
+    eleven checkpoints. Rewriting the files each time means an interrupted run
+    keeps everything up to its last validation.
+    """
+    _LOSS_DIR.mkdir(exist_ok=True)
+    np.save(_LOSS_DIR / f'{cfg.run_name}_loss.npy', loss_t)
+    with open(_LOSS_DIR / f'{cfg.run_name}_history.json', 'w') as handle:
+        json.dump({'run_name': cfg.run_name,
+                   'validate_dataset': cfg.validate_dataset,
+                   'validate_group': cfg.validate_group,
+                   'held_out': history}, handle, indent=1)
+
+
 def validate(net, rasters, is_pos, cfg, onset_idx, pos_steps, batch=256):
     """Detection rates on a held-out split, scored exactly as the batch is.
 
