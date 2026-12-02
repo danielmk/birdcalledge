@@ -42,6 +42,8 @@ Keys
   r R        mark / unmark the current page
   + -        longer / shorter page
   up down    spectrogram contrast
+  v          colour scale: each frequency against its own noise floor
+             (the default) / one scale for the whole page
   tab        save and open the next recording in the queue
   w          save now
   h          print this help again
@@ -141,6 +143,13 @@ class Annotator:
         self.filtered = True
         self.speed = 1.0
         self.clim_lo, self.clim_hi = 55.0, 99.8
+        # Scale each frequency row against its own median over the page. With
+        # one scale for the whole page, loud insects above 5 kHz and rumble
+        # below 300 Hz set the colour limits, and a recording that is quiet in
+        # the call band draws its calls entirely below the floor: in
+        # KEMINFR_20180709_053000 the call band's 99th percentile sits 6 dB
+        # under the page's 55th, so audible calls were black.
+        self.whiten = True
         self.undo_stack = []
 
         self._play_span = None
@@ -158,7 +167,7 @@ class Annotator:
             0.5, 0.015,
             'dbl-click mark   d done   space play   f filter   . , page   '
             'n b candidate   a accept   s snap   c u o label   del delete   '
-            'z undo   tab next file   w save   h help   q quit',
+            'z undo   v scale   tab next file   w save   h help   q quit',
             ha='center', va='bottom', fontsize=8.5, color='0.35')
 
         # The one thing that decides whether a recording counts towards the
@@ -297,6 +306,8 @@ class Annotator:
                                   noverlap=NOVERLAP)
             sel = f <= F_MAX
             db = 10 * np.log10(S[sel] + 1e-12)
+            if self.whiten:
+                db = db - np.median(db, axis=1, keepdims=True)
             ax.imshow(db, origin='lower', aspect='auto', cmap='magma',
                       extent=(t0, t0 + t[-1], 0, f[sel][-1]),
                       vmin=np.percentile(db, self.clim_lo),
@@ -646,6 +657,12 @@ class Annotator:
             self.draw()
         elif k == 'down':
             self.clim_lo = max(1.0, self.clim_lo - 3)
+            self.draw()
+        elif k == 'v':
+            self.whiten = not self.whiten
+            print('colour scale: ' + ('each frequency against its own noise floor'
+                                      if self.whiten else 'one scale for the page'),
+                  flush=True)
             self.draw()
         elif k == 'tab':
             self.next_in_queue()
