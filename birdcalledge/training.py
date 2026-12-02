@@ -153,6 +153,29 @@ class TrainingConfig:
     # network for deployment when it was not.
     reset_state: bool = False
 
+    # Clips joined end to end into one sequence per batch row.
+    #
+    # The chip runs one unbroken stream, but training scores 2.5 s clips one at
+    # a time. reset_state=False does not close that gap, for two reasons.
+    # Rockpool's LIF layers keep only batch row 0's final state between
+    # forward calls and hand it to every row of the next batch, so each clip
+    # starts from whatever one other clip left behind, not from its own past.
+    # And the carried state is detached, so a false alarm in one clip can never
+    # send gradient back into how the clip before it was processed -- nothing
+    # teaches the network to settle after a call or a loud non-call.
+    #
+    # With stitch > 1 the sampled batch is reshaped so each row holds `stitch`
+    # consecutive clips in a single forward call. State and gradient then flow
+    # across the joins, and the output is cut back into clips before the loss,
+    # so every clip is scored exactly as before: a negative fails on any
+    # crossing in its own 2.5 s, including one carried over from the clip
+    # ahead of it. Memory is unchanged (rows times timesteps is the same);
+    # time per step grows almost linearly with `stitch`, because the layers
+    # step through time in a Python loop.
+    #
+    # batch_size counts clips, so it must be a multiple of stitch.
+    stitch: int = 1
+
     # Centre every neuron's incoming weights so they sum to zero.
     #
     # A neuron's expected synaptic current is the sum of its incoming weights
@@ -221,6 +244,14 @@ class TrainingConfig:
     validate_dataset: str = 'dataset_split.h5'
     validate_group: str = 'test'
 
+    # A second held-out measurement, alongside the one above, that does not
+    # depend on the batch: the held-out clips in one fixed shuffled order, cut
+    # into streams of this many clips, each stream run from rest in a single
+    # forward call. That is the closest the clip datasets come to the field,
+    # and it gives the same number whatever batch size is used. 0 disables.
+    validate_stream: int = 0
+    validate_stream_seed: int = 0
+
     def to_dict(self):
         d = {k: v for k, v in self.__dict__.items()}
         d['net_fn'] = self.net_fn.__name__
@@ -281,6 +312,13 @@ def train(cfg: TrainingConfig):
         print(f"  pooling {counts.get('no', 0)} off-range species negatives into "
               f"one class, leaving {counts.get('yes', 0) + counts.get('nonbird', 0)} "
               f"weighted by species", flush=True)
+
+    if cfg.stitch < 1 or cfg.batch_size % cfg.stitch:
+        raise ValueError(f"batch_size {cfg.batch_size} must be a multiple of "
+                         f"stitch {cfg.stitch}")
+    if cfg.stitch > 1:
+        print(f"  stitching {cfg.stitch} clips per sequence: "
+              f"{cfg.batch_size // cfg.stitch} sequences per batch", flush=True)
 
     for name, count in plan_negative_counts(cfg.batch_size // 2, strata, mix).items():
         print(f"  negatives '{name}': {len(strata[name])} available, {count} per batch"
@@ -386,8 +424,15 @@ def train(cfg: TrainingConfig):
         optimizer.zero_grad()
         if cfg.reset_state:
             net.reset_state()
+        if cfg.stitch > 1:
+            # rows of `stitch` consecutive clips; a contiguous reshape, so
+            # reshaping the output back returns every clip to its own row
+            n_clips, n_t, n_in = rasters.shape
+            rasters = rasters.reshape(n_clips // cfg.stitch, cfg.stitch * n_t, n_in)
         output, _, _ = net(rasters, record=False)
         output = output.to(device)
+        if cfg.stitch > 1:
+            output = output.reshape(n_clips, n_t, output.shape[-1])
 
         if cfg.loss == 'mse':
             loss = loss_fun(output, labels)
@@ -427,14 +472,25 @@ def train(cfg: TrainingConfig):
 
         held_out = ''
         if cfg.validate_every > 0 and epoch % cfg.validate_every == 0:
-            tpr, tnr, bal = validate(net, val_rasters, val_is_pos, cfg,
-                                     onset_idx, pos_steps)
-            held_out = (f' | held-out TPR {100 * tpr:5.1f}% TNR {100 * tnr:5.1f}% '
-                        f'bal {bal:.3f}')
-            history.append({'epoch': epoch, 'loss': this_loss,
-                            'lr': optimizer.param_groups[0]['lr'],
-                            'qat_alpha': float(getattr(net, 'qat_alpha', 0.0)),
-                            'tpr': tpr, 'tnr': tnr, 'bal': bal})
+            peaks = validate_peaks(net, val_rasters, cfg, onset_idx, pos_steps)
+            warm = score_summary(peaks, val_is_pos, cfg.score_threshold)
+            held_out = (f" | held-out TPR {100 * warm['tpr']:5.1f}% "
+                        f"TNR {100 * warm['tnr']:5.1f}% bal {warm['bal']:.3f} "
+                        f"AUC {warm['auc']:.3f}")
+            entry = {'epoch': epoch, 'loss': this_loss,
+                     'lr': optimizer.param_groups[0]['lr'],
+                     'qat_alpha': float(getattr(net, 'qat_alpha', 0.0)),
+                     **warm}
+            if cfg.validate_stream > 0:
+                stream = score_summary(
+                    stream_peaks(net, val_rasters, cfg.validate_stream,
+                                 cfg.validate_stream_seed),
+                    val_is_pos, cfg.score_threshold)
+                entry['stream'] = stream
+                held_out += (f" | stream bal {stream['bal']:.3f} "
+                             f"AUC {stream['auc']:.3f} best {stream['best_bal']:.3f}"
+                             f"@{stream['best_threshold']:.2f}")
+            history.append(entry)
             _write_history(cfg, loss_t, history)
 
         print(f'Epoch: {epoch} | Loss: {this_loss}{rates} | LR: {optimizer.param_groups[0]["lr"]:.2e} | Global scale: {net.global_scale} | Output scale: {net.output_scale}{held_out}')
@@ -511,11 +567,15 @@ def _write_history(cfg, loss_t, history):
                    'held_out': history}, handle, indent=1)
 
 
-def validate(net, rasters, is_pos, cfg, onset_idx, pos_steps, batch=256):
-    """Detection rates on a held-out split, scored exactly as the batch is.
+@torch.no_grad()
+def validate_peaks(net, rasters, cfg, onset_idx, pos_steps, batch=256):
+    """Each held-out clip's peak readout, scored exactly as the batch is.
 
-    The same pooled score and threshold ``batch_rates`` uses, so the held-out
-    and training numbers sit side by side in the log and mean the same thing.
+    The same pooled score ``batch_rates`` uses, so the held-out and training
+    numbers sit side by side in the log and mean the same thing. Like the
+    training batches, every chunk starts from whatever state the chunk before
+    left in row 0, so the result moves by a couple of points with ``batch``;
+    stream_peaks is the measurement that does not.
     """
     was_training = net.training
     net.eval()
@@ -525,16 +585,85 @@ def validate(net, rasters, is_pos, cfg, onset_idx, pos_steps, batch=256):
             net.reset_state()
         out, _, _ = net(rasters[i:i + batch], record=False)
         # the network hands its output back on the cpu, as it does in the loop
-        out = out.to(is_pos.device)
+        out = out.to(rasters.device)
         peaks.append(pooled_scores(out, onset_idx, pos_steps, cfg.pos_pool_k)[1])
     if was_training:
         net.train()
 
-    fired = torch.cat(peaks) >= cfg.score_threshold
-    tpr = fired[is_pos].float().mean().item()
-    tnr = 1.0 - fired[~is_pos].float().mean().item()
+    return torch.cat(peaks)
 
-    return tpr, tnr, 0.5 * (tpr + tnr)
+
+def validate(net, rasters, is_pos, cfg, onset_idx, pos_steps, batch=256):
+    """Detection rates on a held-out split: (tpr, tnr, balanced accuracy)."""
+    s = score_summary(validate_peaks(net, rasters, cfg, onset_idx, pos_steps, batch),
+                      is_pos, cfg.score_threshold)
+    return s['tpr'], s['tnr'], s['bal']
+
+
+@torch.no_grad()
+def stream_peaks(net, rasters, clips_per_stream, seed=0, rows=512):
+    """Each clip's peak readout when the clips are played as continuous streams.
+
+    The clips go in one fixed shuffled order (``seed``), are cut into streams of
+    ``clips_per_stream`` and joined end to end, and every stream runs from rest
+    in a single forward call, so its state is its own past and nothing else.
+    The result does not depend on the batch, on what ran before, or on the
+    training configuration -- only on the network, the clips and the seed.
+    Peaks come back in the clips' original order, and the network is left at
+    rest.
+    """
+    was_training = net.training
+    net.eval()
+    n, n_t, n_in = rasters.shape
+    order = torch.from_numpy(np.random.default_rng(seed).permutation(n)).to(rasters.device)
+    peaks = torch.empty(n, device=rasters.device)
+
+    full = (n // clips_per_stream) * clips_per_stream
+    pieces = [(order[:full], clips_per_stream)]
+    if full < n:
+        pieces.append((order[full:], n - full))      # the remainder, one shorter stream
+    for idx, length in pieces:
+        streams = rasters[idx].reshape(-1, length * n_t, n_in)
+        for i in range(0, len(streams), rows):
+            net.reset_state()
+            out, _, _ = net(streams[i:i + rows], record=False)
+            v = out.to(rasters.device)[..., 0].reshape(-1, n_t)
+            peaks[idx[i * length:i * length + len(v)]] = v.max(dim=1).values
+    net.reset_state()
+    if was_training:
+        net.train()
+
+    return peaks
+
+
+def score_summary(peaks, is_pos, threshold):
+    """Rates at the deployed threshold, and what the scores could do at any.
+
+    The fixed-threshold numbers are what the chip would do. AUC and the best
+    balanced accuracy over all thresholds say how well the network separates
+    the classes regardless of where its readout level happens to sit, which
+    moves between checkpoints by more than the separation does.
+    """
+    peaks = peaks.detach().float().cpu().numpy()
+    pos = is_pos.detach().cpu().numpy().astype(bool)
+    p, q = peaks[pos], peaks[~pos]
+    tpr, tnr = float((p >= threshold).mean()), float((q < threshold).mean())
+
+    # Mann-Whitney AUC with ties counted half
+    q_sorted = np.sort(q)
+    below = np.searchsorted(q_sorted, p, side='left')
+    tied = np.searchsorted(q_sorted, p, side='right') - below
+    auc = float((below + 0.5 * tied).sum() / (len(p) * len(q)))
+
+    cand = np.unique(peaks)
+    tpr_c = 1.0 - np.searchsorted(np.sort(p), cand, side='left') / len(p)
+    tnr_c = np.searchsorted(q_sorted, cand, side='left') / len(q)
+    best = int(np.argmax(tpr_c + tnr_c))
+
+    return {'tpr': tpr, 'tnr': tnr, 'bal': 0.5 * (tpr + tnr), 'auc': auc,
+            'best_bal': float(0.5 * (tpr_c[best] + tnr_c[best])),
+            'best_threshold': float(cand[best]),
+            'median_pos': float(np.median(p)), 'median_neg': float(np.median(q))}
 
 
 def save_checkpoint(
