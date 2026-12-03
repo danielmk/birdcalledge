@@ -135,8 +135,9 @@ def alarms(trace, dt, threshold, merge):
     return np.array(runs).reshape(-1, 2)
 
 
-def score(ann, trace, dt, threshold, args):
-    """Calls found, false alarms and latency for one recording at one threshold."""
+def classify(ann, trace, dt, threshold, args):
+    """The alarms, which calls each one finds, which sit near an uncertain
+    mark, and which are false: (runs, hit [alarms x calls], near_unsure, false)."""
     runs = alarms(trace, dt, threshold, args.merge)
     onsets = runs[:, 0]
     calls = np.array(ann.call_periods()).reshape(-1, 2)
@@ -146,10 +147,19 @@ def score(ann, trace, dt, threshold, args):
         return ((t[:, None] >= windows[None, :, 0] - args.early) &
                 (t[:, None] <= windows[None, :, 1] + args.late))
 
-    hit = inside(onsets, calls)                     # alarms x calls
-    found = hit.any(axis=0)
+    hit = inside(onsets, calls)
     near_unsure = inside(onsets, unsure).any(axis=1)
     false = ~hit.any(axis=1) & ~near_unsure
+
+    return runs, hit, near_unsure, false
+
+
+def score(ann, trace, dt, threshold, args):
+    """Calls found, false alarms and latency for one recording at one threshold."""
+    runs, hit, near_unsure, false = classify(ann, trace, dt, threshold, args)
+    onsets = runs[:, 0]
+    calls = np.array(ann.call_periods()).reshape(-1, 2)
+    found = hit.any(axis=0)
 
     latency = [onsets[hit[:, c]].min() - calls[c, 0] for c in np.flatnonzero(found)]
 
