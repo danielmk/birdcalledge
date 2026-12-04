@@ -9,8 +9,7 @@ Figure 1. The detector and how it was trained.
   b  training data and procedure: BirdNET >= 0.8 candidates on OKEON
      recordings, each checked by hand for a correctly aligned call, sites
      split into train / tune / test folds, clips stitched into sequences of
-     four,
-     quantisation-aware training
+     four (quantisation-aware training is shown in figure 2)
   c  the network at work on 40 s of a held-out field recording (YACHOOP):
      spectrogram with the hand-marked calls, AFE input, the spikes of every
      hidden layer and the readout potential against the operating threshold
@@ -194,7 +193,7 @@ def panel_training(ax):
 
     # 1. what the clips are
     ax.text(0.0, top, 'labelled clips', fontsize=fs.FONT - 1, color=C['muted'], va='top')
-    box(ax, 0.0, 0.42, 0.2, 0.5, 'OKEON recordings, 20 sites:\n'
+    box(ax, 0.0, 0.42, 0.2, 0.44, 'OKEON recordings, 20 sites:\n'
         'BirdNET ≥ 0.8 candidates,\n2.5 s clips, each checked\nby hand for an aligned call')
     box(ax, 0.0, 0.0, 0.2, 0.34, 'negatives: other species\n(prevalence weighted)\n'
         'and background noise')
@@ -211,41 +210,23 @@ def panel_training(ax):
         rect(ax, 0.225, y, 0.01, 0.22, fc=colour, lw=0)
         ax.text(0.242, y + 0.11, name, fontsize=fs.FONT - 1, va='center', fontweight='bold')
         ax.text(0.282, y + 0.11, text, fontsize=fs.FONT - 1, va='center', linespacing=1.2)
-    arrow(ax, 0.485, 0.45, 0.52, 0.45)
+    arrow(ax, 0.505, 0.45, 0.55, 0.45)
 
     # 3. one training sequence
-    ax.text(0.52, top, 'one training sequence', fontsize=fs.FONT - 1, color=C['muted'],
+    ax.text(0.55, top, 'one training sequence', fontsize=fs.FONT - 1, color=C['muted'],
             va='top')
-    w, y = 0.055, 0.42
+    w, y = 0.07, 0.42
     for i in range(4):
-        rect(ax, 0.52 + i * w, y, w - 0.005, 0.26, fc=C['v15'] if i % 2 == 0 else 'white',
+        rect(ax, 0.55 + i * w, y, w - 0.005, 0.26, fc=C['v15'] if i % 2 == 0 else 'white',
              ec=C['v15'], lw=0.8)
-        ax.text(0.52 + (i + 0.5) * w, y - 0.03, '2.5 s', ha='center', va='top',
+        ax.text(0.55 + (i + 0.5) * w, y - 0.03, '2.5 s', ha='center', va='top',
                 fontsize=fs.FONT - 2, color=C['muted'])
-    ax.text(0.52, y + 0.33, 'filled: kingfisher clip   open: negative', fontsize=fs.FONT - 2,
+    ax.text(0.55, y + 0.33, 'filled: kingfisher clip   open: negative', fontsize=fs.FONT - 2,
             color=C['muted'], va='bottom')
-    ax.text(0.52, 0.22, 'four clips joined (10 s), run from rest;\nstate carried across '
+    ax.text(0.55, 0.22, 'four clips joined (10 s), run from rest;\nstate carried across '
             'clip boundaries,\nas in a continuous recording', fontsize=fs.FONT - 2,
             va='top', linespacing=1.15)
-    arrow(ax, 0.79, 0.45, 0.825, 0.45)
 
-    # 4. quantisation-aware training
-    ax.text(0.825, top, 'quantisation-aware training', fontsize=fs.FONT - 1,
-            color=C['muted'], va='top')
-    x0, w, y0, h = 0.88, 0.115, 0.3, 0.42
-    ax.plot(x0 + w * np.array([0, 0.6, 1.0]), y0 + h * np.array([0, 1, 1]),
-            color=C['text'], lw=1.0)
-    ax.plot([x0, x0 + w], [y0, y0], color=C['line'], lw=0.6)
-    ax.plot([x0, x0], [y0, y0 + h], color=C['line'], lw=0.6)
-    ax.text(x0 - 0.006, y0 + h, 'integer', ha='right', va='center', fontsize=fs.FONT - 2)
-    ax.text(x0 - 0.006, y0, 'float', ha='right', va='center', fontsize=fs.FONT - 2)
-    for ep in (0, 1500, 2500):
-        ax.text(x0 + w * ep / 2500, y0 - 0.04, f'{ep}', ha='center', va='top',
-                fontsize=fs.FONT - 2)
-    ax.text(x0 + w / 2, y0 - 0.17, 'epoch (1024 clips)', ha='center', va='top',
-            fontsize=fs.FONT - 2, color=C['muted'])
-    ax.text(x0 + w / 2, y0 + h + 0.06, 'weights', ha='center', va='bottom',
-            fontsize=fs.FONT - 2, color=C['muted'])
 
 def panel_activity(fig, spec, d):
     t0, t1, dt = float(d['t0']), float(d['t1']), float(d['dt'])

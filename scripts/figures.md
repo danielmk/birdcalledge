@@ -11,7 +11,7 @@ The operating threshold in every figure is `figstyle.THRESHOLD = 1.0`. The netwo
 | Panel | Shows | Reads |
 |---|---|---|
 | a | Pipeline schematic: audio → AFE (16 channels, divisive normalisation) → 16 → 192 LIF → 64 → 64 → 64 → readout, 5 ms steps → readout vs threshold → alarm | nothing (drawn) |
-| b | Training schematic: BirdNET ≥ 0.8 candidates on OKEON clips, each checked by hand for a correctly aligned call; negatives; site folds; four clips stitched into one 10 s sequence; QAT ramp 0 → 1500, held to 2500 | nothing (drawn); counts from `birdcalledge/folds.py` and the v15 log |
+| b | Training schematic: BirdNET ≥ 0.8 candidates on OKEON clips, each checked by hand for a correctly aligned call; negatives; site folds; four clips stitched into one 10 s sequence. The quantisation ramp is left to figure 2 and the text | nothing (drawn); counts from `birdcalledge/folds.py` and the v15 log |
 | c | 40 s of YACHOOP_20180606 (410–450 s): spectrogram with hand-marked calls found/missed, AFE input rate, spikes of all four hidden layers, readout vs 1.0 | `data/figures/source/activity_<v15>_YACHOOP_20180606_060000_410.npz` |
 
 Panel c is the only panel whose data came from running a network. `--compute-activity` runs v15 once and writes the source file; normal runs only read it. That run reproduced the saved trace exactly (max difference 0). The window is picked from the saved trace with `plot_spiking_example.pick_window`. Its rule is the 40 s with the most calls, at least two found and two missed.
