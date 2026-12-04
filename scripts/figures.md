@@ -10,11 +10,11 @@ The operating threshold in every figure is `figstyle.THRESHOLD = 1.0`. The netwo
 
 | Panel | Shows | Reads |
 |---|---|---|
-| a | Pipeline schematic: audio → AFE (16 channels, divisive normalisation) → 16 → 192 LIF → 64 → 64 → 64 → readout, 5 ms steps → readout vs threshold → alarm | nothing (drawn) |
+| a | Pipeline, drawn with the first found call of panel c (410.6–411.6 s): its spectrogram → AFE (16 channels, divisive normalisation) → its input spikes → 192 LIF → 64 → 64 → 64 → readout, 5 ms steps → its readout potential against 1.0, merged alarm shaded → alarm | the same activity file as c (input spikes, readout, alarm runs) and the recording's audio for that second |
 | b | Training schematic: BirdNET ≥ 0.8 candidates on OKEON clips, each checked by hand for a correctly aligned call; negatives; site folds; four clips stitched into one 10 s sequence. The quantisation ramp is left to figure 2 and the text | nothing (drawn); counts from `birdcalledge/folds.py` and the v15 log |
-| c | 40 s of YACHOOP_20180606 (410–450 s): spectrogram with hand-marked calls found/missed, AFE input rate, spikes of all four hidden layers, readout vs 1.0 | `data/figures/source/activity_<v15>_YACHOOP_20180606_060000_410.npz` |
+| c | 40 s of YACHOOP_20180606 (410–450 s): spectrogram with hand-marked calls found/missed, AFE input rate, spikes of all four hidden layers (each bracketed on the left), readout vs 1.0 | `data/figures/source/activity_<v15>_YACHOOP_20180606_060000_410.npz` |
 
-Panel c is the only panel whose data came from running a network. `--compute-activity` runs v15 once and writes the source file; normal runs only read it. That run reproduced the saved trace exactly (max difference 0). The window is picked from the saved trace with `plot_spiking_example.pick_window`. Its rule is the 40 s with the most calls, at least two found and two missed.
+Panels a and c are the only panels whose data came from running a network, and both read the same saved run. `--compute-activity` runs v15 once and writes the source file; normal runs only read it. That run reproduced the saved trace exactly (max difference 0). The window is picked from the saved trace with `plot_spiking_example.pick_window`. Its rule is the 40 s with the most calls, at least two found and two missed.
 
 ## Figure 2: learning curves (`fig_2_training.py`)
 
