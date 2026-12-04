@@ -13,10 +13,11 @@ Figure 1. The detector and how it was trained.
      four (quantisation-aware training is shown in figure 2)
   c  the network at work on 40 s of a held-out field recording (YACHOOP):
      spectrogram with the hand-marked calls, AFE input, the spikes of every
-     hidden layer, the readout potential against the operating threshold and
-     the readout's spikes. The potential is the non-resetting readout the
-     evaluation scores; the spikes are the same network with a spiking readout
-     at threshold 1.0 that resets when it fires, which is what the chip emits
+     hidden layer, and the readout as the chip runs it: a spiking neuron at
+     threshold 1.0 that fires and subtracts the threshold, drawn as its
+     potential (each spike shown as the crossing and the reset) and its
+     spikes. Alarms are its spike bursts, merged and matched to the calls by
+     the rule of evaluate_annotated.py
 
 Panel c needs the network's activity, which is the one thing here that comes
 from running the network. It is computed once and saved; the figure reads the
@@ -94,8 +95,9 @@ def compute_activity(start):
                                           threshold_out=fs.THRESHOLD)
     snet.reset_state()
     with torch.no_grad():
-        ys, _, _ = snet(torch.from_numpy(raster[None, :n1].astype(np.float32)))
+        ys, _, srec = snet(torch.from_numpy(raster[None, :n1].astype(np.float32)), record=True)
     out_spikes = ys[0, i0:, 0].numpy().astype(np.int8)
+    spiking_vmem = srec["out_neurons"]["vmem"][0, i0:, 0].numpy().astype(np.float32)
     print(f'readout spikes in the window: {int(out_spikes.sum())}')
 
     # the saved trace and this run should agree; say so if they do not
@@ -117,7 +119,8 @@ def compute_activity(start):
     out = activity_path(start)
     np.savez_compressed(
         out, recording=FILE, checkpoint=fs.V15, threshold=fs.THRESHOLD, t0=t0, t1=t1, dt=dt,
-        readout=full[i0:], readout_spikes=out_spikes, input=raster[i0:n1].astype(np.int8),
+        readout=full[i0:], readout_spikes=out_spikes, readout_spiking=spiking_vmem,
+        input=raster[i0:n1].astype(np.int8),
         layers=np.array(layers), **{f'spikes_{k}': rec[k]['spikes'][0, i0:].numpy().astype(np.int8)
                                     for k in layers},
         calls=calls, found=hit.any(axis=0), runs=runs, false=false,
@@ -146,6 +149,32 @@ def rect(ax, x, y, w, h, **kw):
     ax.add_patch(Rectangle((x, y), w, h, **kw))
 
 
+def spiking_trace(v, spikes, dt, threshold):
+    """Time and potential of the spiking readout, drawn with each spike's
+    crossing and reset: the recorded potential is the value after the
+    subtractive reset, so at a spike step the line rises to that value plus the
+    threshold and drops back."""
+    t = np.arange(len(v)) * dt
+    k = np.flatnonzero(spikes)
+    tt = np.insert(t, k, t[k])
+    vv = np.insert(v.astype(float), k, v[k] + threshold * spikes[k])
+    return tt, vv
+
+
+def bursts(spike_t, calls, merge=fs.MERGE, early=fs.EARLY, late=fs.LATE):
+    """Readout spikes closer than merge s are one alarm. An alarm is on a call
+    when it starts between early s before the call and late s after it ends
+    (the rule of evaluate_annotated.py), and a false alarm otherwise."""
+    if not len(spike_t):
+        return []
+    groups = np.split(spike_t, np.flatnonzero(np.diff(spike_t) > merge) + 1)
+    out = []
+    for g in groups:
+        hit = any(a - early <= g[0] <= b + late for a, b in calls)
+        out.append((g[0], g[-1] + 0.005, not hit))
+    return out
+
+
 def example_call(d, pre=0.25, post=0.35):
     """The first found call in the activity window, with a little either side:
     its audio (read from the recording), AFE input and readout."""
@@ -161,11 +190,11 @@ def example_call(d, pre=0.25, post=0.35):
         sr = f.samplerate
         f.seek(int(s0 * sr))
         audio = f.read(int((s1 - s0) * sr), dtype='float32', always_2d=True)[:, 0]
-    runs = [(max(r0, s0) - s0, min(r1, s1) - s0) for (r0, r1), fa in zip(d['runs'], d['false'])
-            if r1 > s0 and r0 < s1]
+    spikes = d['readout_spikes'][i0:i1]
+    alarms = bursts(np.flatnonzero(spikes) * dt, [(a - s0, b - s0)])
     return SimpleNamespace(s0=s0, s1=s1, call=(a, b), dt=dt, sr=sr, audio=audio,
-                           input=d['input'][i0:i1], readout=d['readout'][i0:i1], runs=runs,
-                           spikes=d['readout_spikes'][i0:i1])
+                           input=d['input'][i0:i1], readout=d['readout_spiking'][i0:i1],
+                           spikes=spikes, alarms=alarms)
 
 
 def inset(ax, x, y, w, h):
@@ -253,10 +282,10 @@ def panel_pipeline(ax, ex):
     # 4. the readout potential of the same call against the threshold
     ax.text(0.785, 0.92, 'readout potential', ha='center', va='top', fontsize=fs.FONT - 1)
     v = inset(ax, 0.69, mid - 0.26, 0.19, 0.56)
-    tv = np.arange(len(ex.readout)) * ex.dt
-    for r0, r1 in ex.runs:
-        v.axvspan(r0, r1, color=C['found'], alpha=0.3, lw=0)
-    v.plot(tv, ex.readout, color=C['text'], lw=0.8)
+    for r0, r1, fa in ex.alarms:
+        v.axvspan(r0, r1, color=C['false'] if fa else C['found'], alpha=0.3, lw=0)
+    v.plot(*spiking_trace(ex.readout, ex.spikes, ex.dt, fs.THRESHOLD), color=C['text'],
+           lw=0.35)
     v.axhline(fs.THRESHOLD, color=C['muted'], lw=0.6, ls=(0, (2, 1.5)))
     v.set_xlim(0, dur)
     v.text(dur, fs.THRESHOLD, f'threshold {fs.THRESHOLD:.1f}', fontsize=fs.FONT - 2,
@@ -371,15 +400,18 @@ def panel_activity(fig, spec, d):
         ax.text(1.005, 0.5, f'{hz:.1f} Hz', transform=ax.transAxes, va='center',
                 fontsize=fs.FONT - 2, color=C['muted'])
 
+    # the readout as a spiking neuron, which is what the chip runs: it fires at
+    # the threshold and resets, so each alarm is a burst of spikes
     ax = axes[-2]
-    ax.plot(t, readout, color=C['text'], lw=0.6)
     th = float(d['threshold'])
+    rs = d['readout_spikes']
+    tt, vv = spiking_trace(d['readout_spiking'], rs, dt, th)
+    ax.plot(t0 + tt, vv, color=C['text'], lw=0.4)
     ax.axhline(th, color=C['muted'], lw=0.6, ls=(0, (2, 1.5)))
-    for (a, b), fa in zip(d['runs'], d['false']):
-        if b > t0 and a < t1:
-            ax.axvspan(a, b, color=C['false'] if fa else C['found'], alpha=0.3, lw=0)
+    vis = bursts(t[rs > 0], calls)
+    for a, b, fa in vis:
+        ax.axvspan(a, b, color=C['false'] if fa else C['found'], alpha=0.3, lw=0)
     ax.set_ylabel('readout', rotation=0, ha='right', va='center')
-    vis = [(a, b, fa) for (a, b), fa in zip(d['runs'], d['false']) if b > t0 and a < t1]
     n_hit = sum(1 for *_, fa in vis if not fa)
     n_false = sum(1 for *_, fa in vis if fa)
     ax.text(1.005, 1.0, f'- - threshold {th:.1f}', transform=ax.transAxes, va='top',
@@ -388,8 +420,6 @@ def panel_activity(fig, spec, d):
             fontsize=fs.FONT - 2, color=C['found'])
     ax.text(1.005, 0.36, f'■ false alarm ({n_false})', transform=ax.transAxes, va='top',
             fontsize=fs.FONT - 2, color=C['false'])
-    # the readout as a spiking neuron, which is what the chip emits: it fires
-    # at the threshold and resets, so each alarm is a burst of spikes
     ax = axes[-1]
     ts = t[d['readout_spikes'] > 0]
     ax.vlines(ts, 0, 1, color=C['text'], lw=0.4)
