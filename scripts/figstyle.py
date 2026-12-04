@@ -10,7 +10,6 @@ Colours are fixed per entity and never change between figures:
 
   v15 (final model)      blue    #257de0
   BirdNET                orange  #f47230
-  v14 (no stitching)     aqua    #00b894
 
 and per outcome, where a figure shows what happened to a call:
 
@@ -18,10 +17,10 @@ and per outcome, where a figure shows what happened to a call:
   missed                 red     #ec4647
   false alarm            violet  #6a4ce2
 
-Both triples pass the dataviz palette validator on a white surface with all
+Both sets pass the dataviz palette validator on a white surface with all
 pairs compared (worst colour-blind separation 12.6 and 8.3 OKLab dE). The two
-triples are never drawn in the same panel. Orange and aqua sit below 3:1
-against white, so every line that uses them carries a direct label or legend.
+sets are never drawn in the same panel. Orange sits below 3:1
+against white, so every line that uses it carries a direct label or legend.
 """
 
 import sys
@@ -39,14 +38,16 @@ OUT = DATA / 'figures'
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-#: the final model and the ablation without stitched training
+#: the final model
 V15 = 'synnetqatv15_stitch4_epoch_2500.pt'
-V14 = 'synnetqatv14_wide4_epoch_2500.pt'
 
-#: the operating threshold: the tune-fold stream threshold with the best
-#: balanced accuracy at epoch 2500 of v15 (run history), chosen before the
-#: annotated recordings were scored
-THRESHOLD = 1.058
+#: the operating threshold: the readout threshold the network was trained and
+#: quantised at, which is what the chip runs (an output spike is an alarm)
+THRESHOLD = 1.0
+
+#: the tune-fold stream threshold with the best balanced accuracy at epoch 2500
+#: of v15 (run history); shown for reference where thresholds are swept
+TUNE_THRESHOLD = 1.058
 
 #: the matching rule of evaluate_annotated.py: an alarm finds a call when it
 #: starts between EARLY s before the call and LATE s after it ends; alarms
@@ -59,7 +60,6 @@ AUDIBLE_DB = 21.0
 C = {
     'v15': '#257de0',
     'birdnet': '#f47230',
-    'v14': '#00b894',
     'found': '#008a17',
     'missed': '#ec4647',
     'false': '#6a4ce2',

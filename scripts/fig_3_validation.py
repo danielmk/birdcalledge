@@ -5,19 +5,20 @@ Figure 3. The final model on the 24 hand-annotated field recordings
 in training or tuning), and against BirdNET on the same recordings.
 
   a  calls found against false alarms per hour as the readout threshold is
-     swept, v15 and v14, at the network's own 5 ms resolution; the tune-fold
-     threshold marked
+     swept, at the network's own 5 ms resolution; the trained
+     threshold 1.0 (operating point) and the tune-fold threshold 1.058 marked
   b  share of calls found by how far each call stands above the noise, with the
      dB range of each human quality rating in the labelled clips (all
      five folds) on the same axis
-  c  per site, at the tune-fold threshold: calls found and false alarms per hour
+  c  per site, at threshold 1.0: calls found and false alarms per hour
   d-f  BirdNET and v15 scored on the same 3 s windows (1 s hop): all calls,
      audible calls, calling bouts; v15 at 5 ms resolution dashed
 
 Reads only saved results:
-  data/evaluation/annotated_v15.csv, annotated_v14.csv         (evaluate_annotated.py)
+  data/evaluation/annotated_v15.csv                              (evaluate_annotated.py)
   data/evaluation/annotated_<v15>_trace.npz                     (evaluate_annotated.py)
-  data/evaluation/annotated_v14_2500_call_snr.csv               (per-call SNR)
+  data/evaluation/annotated_v14_2500_call_snr.csv  per-call SNR (snr_ds; a property of
+                                                   the call, not of v14)
   data/evaluation/compare_birdnet3.0_hop1_vs_<v15>.csv          (compare_birdnet_annotated.py)
   data/dataset_folds.h5  quality_rating and snr_db of the training clips
   data/annotations/      the hand annotations
@@ -90,23 +91,24 @@ def quality_ranges():
                                         for k in (1, 2, 3)}}
 
 
-def panel_sweep(ax, v15, v14):
-    for name, cv in (('v14 (no stitching)', v14), ('v15', v15)):
-        key = 'v15' if name == 'v15' else 'v14'
-        cv = cv.sort_values('threshold')
-        ax.plot(cv.fa_h, cv.recall, color=C[key], lw=1.4 if key == 'v15' else 1.1,
-                marker='o', ms=2.2, label=name, zorder=3 if key == 'v15' else 2)
+def panel_sweep(ax, v15):
+    cv = v15.sort_values('threshold')
+    ax.plot(cv.fa_h, cv.recall, color=C['v15'], lw=1.4, marker='o', ms=2.2, zorder=3)
+    tp = v15[np.isclose(v15.threshold, fs.TUNE_THRESHOLD)].iloc[0]
+    ax.plot(tp.fa_h, tp.recall, 'D', ms=3.5, mfc='white', mec=C['v15'], mew=1.0, zorder=4)
+    ax.annotate(f'tune-fold {fs.TUNE_THRESHOLD:g}', (tp.fa_h, tp.recall), xytext=(-5, 0),
+                textcoords='offset points', ha='right', va='center',
+                fontsize=fs.FONT - 2, color=C['muted'])
     pt = v15[np.isclose(v15.threshold, fs.THRESHOLD)].iloc[0]
     ax.plot(pt.fa_h, pt.recall, 'o', ms=6, mfc='white', mec=C['v15'], mew=1.4, zorder=4)
-    ax.annotate(f'tune-fold threshold {fs.THRESHOLD:g}:\n'
-                f'{pt.recall:.0%} found, {pt.fa_h:.0f} false alarms/h',
+    ax.annotate(f'threshold {fs.THRESHOLD:.1f} (as trained):\n'
+                f'{pt.recall:.1%} found, {pt.fa_h:.0f} false alarms/h',
                 (pt.fa_h, pt.recall), xytext=(0.58, 0.04), textcoords='axes fraction',
                 ha='left', va='bottom', fontsize=fs.FONT - 1, color=C['text'],
                 arrowprops=dict(arrowstyle='-', color=C['muted'], lw=0.5))
     fs.fa_axis(ax, top=1000)
     ax.set_ylim(0, 0.75)
     ax.set_ylabel('share of calls found')
-    ax.legend(loc='upper left', handlelength=1.2)
     ax.set_title('readout threshold swept, 5 ms resolution', color=C['muted'],
                  fontsize=fs.FONT - 1)
 
@@ -139,7 +141,7 @@ def panel_snr(ax, axq, calls, quality):
     ax.set_yticks([0, 0.2, 0.4, 0.6, 0.8, 1.0])
     ax.set_ylabel('share of calls found')
     ax.tick_params(labelbottom=False)
-    ax.set_title(f'field calls by loudness, v15 at {fs.THRESHOLD:g}',
+    ax.set_title(f'field calls by loudness, v15 at {fs.THRESHOLD:.1f}',
                  color=C['muted'], fontsize=fs.FONT - 1)
 
     # quality ratings of the training clips, on the same dB axis
@@ -189,7 +191,7 @@ def panel_sites(ax_r, ax_f, v15_csv):
     ax_f.set_xticklabels(['0', '10', '1000'])
     ax_r.set_xticks([0, 0.5, 1])
     ax_r.set_xticklabels(['0', '0.5', '1'])
-    ax_r.set_title(f'per site, v15 at {fs.THRESHOLD:g} (dots: recordings)',
+    ax_r.set_title(f'per site, v15 at {fs.THRESHOLD:.1f} (dots: recordings)',
                    color=C['muted'], fontsize=fs.FONT - 1)
 
 
@@ -200,7 +202,7 @@ def panel_birdnet(axes, curves):
     specs = [('BirdNET', 'BirdNET 3.0, 3 s windows', C['birdnet'], '-'),
              ('v15', 'v15, same 3 s windows', C['v15'], '-'),
              ('v15 native', 'v15, 5 ms resolution', C['v15'], (0, (2.5, 1.5)))]
-    marks = {'BirdNET': 0.8, 'v15': 1.06}
+    marks = {'BirdNET': 0.8, 'v15': fs.THRESHOLD}
     for ax, (col, title) in zip(axes, cols):
         for det, name, colour, ls in specs:
             cv = curves[(curves.detector == det) & (curves.stratum == 'all')]
@@ -220,7 +222,7 @@ def panel_birdnet(axes, curves):
         ax.tick_params(labelleft=False)
     axes[0].legend(loc='upper left', handlelength=2.0)
     axes[2].text(10, 0.03, ' 10/h', fontsize=fs.FONT - 2, color=C['muted'])
-    axes[1].text(0.98, 0.03, 'open circles: BirdNET 0.8, v15 1.06',
+    axes[1].text(0.98, 0.03, f'open circles: BirdNET 0.8, v15 {fs.THRESHOLD:.1f}',
                  transform=axes[1].transAxes, ha='right', fontsize=fs.FONT - 2,
                  color=C['muted'])
 
@@ -235,7 +237,6 @@ def main():
     import matplotlib.pyplot as plt
 
     v15 = sweep_curve(fs.EVAL / 'annotated_v15.csv', fs.V15)
-    v14 = sweep_curve(fs.EVAL / 'annotated_v14.csv', fs.V14)
     calls = per_call_found(fs.THRESHOLD)
     quality = quality_ranges()
     curves = pd.read_csv(fs.EVAL / f'compare_birdnet3.0_hop{args.hop}_vs_{Path(fs.V15).stem}.csv')
@@ -251,7 +252,7 @@ def main():
     bot = outer[1].subgridspec(1, 3, wspace=0.08)
     axes_d = [fig.add_subplot(bot[i]) for i in range(3)]
 
-    panel_sweep(ax_a, v15, v14)
+    panel_sweep(ax_a, v15)
     panel_snr(ax_b, ax_bq, calls, quality)
     panel_sites(ax_c1, ax_c2, fs.EVAL / 'annotated_v15.csv')
     panel_birdnet(axes_d, curves)
