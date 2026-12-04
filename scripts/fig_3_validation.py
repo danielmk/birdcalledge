@@ -2,28 +2,30 @@
 """
 Figure 3. The final model on the 24 hand-annotated field recordings
 (2.80 h, 712 calls, sites GESASHIOP, KEMINFR, MANABIFR and YACHOOP, none used
-in training or tuning), and against BirdNET on the same recordings.
+in training or tuning). BirdNET on the same recordings is figure 4.
 
   a  calls found against false alarms per hour as the readout threshold is
      swept, at the network's own 5 ms resolution; the trained
      threshold 1.0 (operating point) and the tune-fold threshold 1.058 marked
   b  share of calls found by how far each call stands above the noise
   c  per site, at threshold 1.0: calls found and false alarms per hour
-  d-f  BirdNET and v15 scored on the same 3 s windows (1 s hop): all calls,
-     audible calls, calling bouts; v15 at 5 ms resolution dashed
+  d  detection latency at threshold 1.0: for each call found, the start of
+     the first alarm that finds it minus the call's hand-marked start, with
+     the length of the same calls for comparison. An alarm only counts up to
+     1 s after the call ends (the matching rule), so later alarms are misses,
+     not long latencies; this is network time and leaves out any delay the
+     chip adds (figure 5)
 
 Reads only saved results:
   data/evaluation/annotated_v15.csv                              (evaluate_annotated.py)
   data/evaluation/annotated_<v15>_trace.npz                     (evaluate_annotated.py)
   data/evaluation/annotated_v14_2500_call_snr.csv  per-call SNR (snr_ds; a property of
                                                    the call, not of v14)
-  data/evaluation/compare_birdnet3.0_hop1_vs_<v15>.csv          (compare_birdnet_annotated.py)
   data/annotations/      the hand annotations
 
     python scripts/fig_3_validation.py
 """
 
-import argparse
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
@@ -48,7 +50,8 @@ def sweep_curve(csv, ckpt):
 
 
 def per_call_found(threshold):
-    """Whether v15 finds each call at this threshold, with its SNR and site."""
+    """Whether v15 finds each call at this threshold, with its SNR, site, length
+    and, if found, its latency (first finding alarm's start minus call start)."""
     import evaluate_annotated as ev
     from birdcalledge import annotation
 
@@ -59,14 +62,17 @@ def per_call_found(threshold):
     rule = SimpleNamespace(merge=fs.MERGE, early=fs.EARLY, late=fs.LATE)
     rows = []
     for a in anns:
-        _, hit, _, _ = ev.classify(a, tr[a.filename], dt, threshold, rule)
+        runs, hit, _, _ = ev.classify(a, tr[a.filename], dt, threshold, rule)
         found = hit.any(axis=0)
+        calls = np.array(a.call_periods()).reshape(-1, 2)
+        lat = [runs[hit[:, c], 0].min() - calls[c, 0] if f else np.nan
+               for c, f in enumerate(found)]
         s = snr.loc[snr.file == a.filename, 'snr_ds'].to_numpy()
         if len(s) != len(found):
             raise SystemExit(f'{a.filename}: {len(s)} SNR rows for {len(found)} calls')
         site, _ = annotation.parse_filename(a.filename)
-        rows += [{'file': a.filename, 'site': site, 'snr': x, 'found': f}
-                 for x, f in zip(s, found)]
+        rows += [{'file': a.filename, 'site': site, 'snr': x, 'found': f, 'latency': l,
+                  'length': b - a_} for x, f, l, (a_, b) in zip(s, found, lat, calls)]
 
     return pd.DataFrame(rows)
 
@@ -160,77 +166,59 @@ def panel_sites(ax_r, ax_f, v15_csv):
                    color=C['muted'], fontsize=fs.FONT - 1)
 
 
-def panel_birdnet(axes, curves):
-    cols = [('recall', 'all calls'),
-            ('recall_audible', f'audible calls (≥ {fs.AUDIBLE_DB:g} dB)'),
-            ('recall_bouts', 'calling bouts (gap < 60 s)')]
-    specs = [('BirdNET', 'BirdNET 3.0, 3 s windows', C['birdnet'], '-'),
-             ('v15', 'v15, same 3 s windows', C['v15'], '-'),
-             ('v15 native', 'v15, 5 ms resolution', C['v15'], (0, (2.5, 1.5)))]
-    marks = {'BirdNET': 0.8, 'v15': fs.THRESHOLD}
-    for ax, (col, title) in zip(axes, cols):
-        for det, name, colour, ls in specs:
-            cv = curves[(curves.detector == det) & (curves.stratum == 'all')]
-            cv = cv.sort_values('threshold')
-            ax.plot(cv.false_alarms_per_h, cv[col], color=colour, ls=ls,
-                    lw=1.4 if det != 'v15 native' else 1.1, label=name)
-            if det in marks:
-                pt = cv[np.isclose(cv.threshold, marks[det])].iloc[0]
-                ax.plot(pt.false_alarms_per_h, pt[col], 'o', ms=4, mfc='white',
-                        mec=colour, mew=1.2, zorder=4)
-        ax.axvline(10, color=C['line'], lw=0.6, ls=':')
-        fs.fa_axis(ax, top=300)
-        ax.set_ylim(0, 1.02)
-        ax.set_title(title, color=C['text'])
-    axes[0].set_ylabel('share found')
-    for ax in axes[1:]:
-        ax.tick_params(labelleft=False)
-    axes[0].legend(loc='upper left', handlelength=2.0)
-    axes[2].text(10, 0.03, ' 10/h', fontsize=fs.FONT - 2, color=C['muted'])
-    axes[1].text(0.98, 0.03, f'open circles: BirdNET 0.8, v15 {fs.THRESHOLD:.1f}',
-                 transform=axes[1].transAxes, ha='right', fontsize=fs.FONT - 2,
-                 color=C['muted'])
+def panel_latency(ax, calls):
+    f = calls[calls.found]
+    lat, length = f.latency.to_numpy(), f.length.to_numpy()
+    bins = np.arange(0, 1.2001, 0.04)
+    ax.hist(lat, bins=bins, color=C['v15'], lw=0, label='alarm start after call start')
+    ax.hist(length, bins=bins, histtype='step', color=C['text'], lw=0.8,
+            label='call length (call end)')
+    med = np.median(lat)
+    ax.axvline(med, color=C['text'], lw=0.6, ls=':')
+    before = np.mean(lat < length)
+    ax.text(med + 0.03, 0.97, f'median {med * 1000:.0f} ms\n'
+            f'{before:.0%} before the call ends', transform=ax.get_xaxis_transform(),
+            va='top', fontsize=fs.FONT - 2, color=C['text'])
+    ax.set_xlim(0, 1.2)
+    ax.set_xlabel('time after call start (s)')
+    ax.set_ylabel(f'calls found (n = {len(lat)})')
+    ax.legend(loc='center right', bbox_to_anchor=(1.0, 0.55), handlelength=1.4)
+    ax.set_title(f'detection latency, v15 at {fs.THRESHOLD:.1f}', color=C['muted'],
+                 fontsize=fs.FONT - 1)
+    return med, before
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__,
-                                formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--hop', type=int, default=1, choices=(1, 3),
-                   help="BirdNET window hop of the comparison table")
-    args = p.parse_args()
     fs.setup()
     import matplotlib.pyplot as plt
 
     v15 = sweep_curve(fs.EVAL / 'annotated_v15.csv', fs.V15)
     calls = per_call_found(fs.THRESHOLD)
-    curves = pd.read_csv(fs.EVAL / f'compare_birdnet3.0_hop{args.hop}_vs_{Path(fs.V15).stem}.csv')
 
-    fig = plt.figure(figsize=(fs.DOUBLE, 5.4))
-    outer = fig.add_gridspec(2, 1, height_ratios=[1.15, 1], hspace=0.55)
-    top = outer[0].subgridspec(1, 3, width_ratios=[1, 1, 1.15], wspace=0.55)
-    ax_a = fig.add_subplot(top[0])
-    ax_b = fig.add_subplot(top[1])
-    gc = top[2].subgridspec(1, 2, width_ratios=[1, 1], wspace=0.12)
+    fig = plt.figure(figsize=(fs.DOUBLE, 4.6))
+    outer = fig.add_gridspec(2, 2, width_ratios=[1, 1], height_ratios=[1, 1],
+                             hspace=0.6, wspace=0.45)
+    ax_a = fig.add_subplot(outer[0, 0])
+    ax_b = fig.add_subplot(outer[0, 1])
+    gc = outer[1, 0].subgridspec(1, 2, wspace=0.12)
     ax_c1, ax_c2 = fig.add_subplot(gc[0]), fig.add_subplot(gc[1])
-    bot = outer[1].subgridspec(1, 3, wspace=0.08)
-    axes_d = [fig.add_subplot(bot[i]) for i in range(3)]
+    ax_d = fig.add_subplot(outer[1, 1])
 
     panel_sweep(ax_a, v15)
     panel_snr(ax_b, calls)
     panel_sites(ax_c1, ax_c2, fs.EVAL / 'annotated_v15.csv')
-    panel_birdnet(axes_d, curves)
+    med, before = panel_latency(ax_d, calls)
 
-    fs.label(ax_a, 'a', x=-0.2)
-    fs.label(ax_b, 'b', x=-0.2)
-    fs.label(ax_c1, 'c', x=-0.9)
-    fs.label(axes_d[0], 'd', x=-0.12)
-    fs.label(axes_d[1], 'e', x=-0.03)
-    fs.label(axes_d[2], 'f', x=-0.03)
+    fs.label(ax_a, 'a', x=-0.14)
+    fs.label(ax_b, 'b', x=-0.14)
+    fs.label(ax_c1, 'c', x=-0.95)
+    fs.label(ax_d, 'd', x=-0.14)
 
     n_found = int(calls.found.sum())
     print(f'v15 at {fs.THRESHOLD}: {n_found}/{len(calls)} calls found '
-          f'({calls.snr.isna().sum()} without an SNR left out of b)')
-    fs.save(fig, 'fig_3_validation' + ('' if args.hop == 1 else f'_hop{args.hop}'))
+          f'({calls.snr.isna().sum()} without an SNR left out of b); latency median '
+          f'{med * 1000:.0f} ms, {before:.1%} before the call ends')
+    fs.save(fig, 'fig_3_validation')
 
 
 if __name__ == '__main__':

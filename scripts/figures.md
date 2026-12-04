@@ -27,22 +27,28 @@ One row per site, grouped by role (train folds 0, 1, 3, then tune 4, then test 2
 | a | Training loss per epoch (raw and 50-epoch mean) | `data/loss/synnetqatv15_stitch4_loss.npy` |
 | b–d | Held-out tune-fold ROC AUC, best balanced accuracy and best threshold, every 25 epochs. Each is measured on streams of 8 clips run from rest, the way the device runs | `data/loss/synnetqatv15_stitch4_history.json` (`held_out[*].stream`) |
 
-## Figure 3: field validation and BirdNET (`fig_3_validation.py`)
+## Figure 3: field validation (`fig_3_validation.py`)
 
 | Panel | Shows | Reads |
 |---|---|---|
 | a | Calls found vs false alarms per hour over the threshold sweep, at 5 ms resolution (onset rule). 1.0 is marked: 28.8 % found, 40 false alarms/h. 1.058 (tune fold) is marked smaller | `data/evaluation/annotated_v15.csv` |
 | b | Share of calls found by call SNR at 1.0 (4 dB bins, 95 % Wilson intervals, n per bin) | `annotated_<v15>_trace.npz` scored with `evaluate_annotated.classify`, `annotated_v14_2500_call_snr.csv` (`snr_ds`) |
 | c | Per site at 1.0: share of calls found and false alarms per hour, with recordings as dots | `annotated_v15.csv` |
-| d–f | BirdNET 3.0 vs v15 on the same 3 s windows (1 s hop): all calls, audible ≥ 21 dB, bouts; v15 at 5 ms dashed; 10/h line; open circles mark BirdNET 0.8 and v15 1.0 | `compare_birdnet3.0_hop1_vs_<v15>.csv` (`--hop 3` for the hop-3 table) |
-
-The 1 s hop is the decided choice: it is how BirdNET was run and gives BirdNET its strongest result. BirdNET's default 3 s hop belongs in one sentence of the methods or a supplementary panel (`--hop 3` draws `fig_3_validation_hop3.*`). At 0.8, the 3 s hop finds 28 % of calls at 0.7 false alarms/h, against 40 % at 2.5/h with the 1 s hop. At ≤ 10 false alarms/h, BirdNET's best is 65 % against 69 %, and v15's is 20 % with either hop.
+| d | Detection latency at 1.0: for each found call, the first finding alarm's start minus the hand-marked call start (40 ms bins), with the same calls' lengths as an outline. Median 163 ms; 98 % of found calls alarm before the call ends. Capped by the matching rule (an alarm counts up to 1 s after the call ends), and network time only, without any chip delay | `annotated_<v15>_trace.npz` scored with `evaluate_annotated.classify`, `data/annotations/` |
 
 The hand quality rating is used only to check that each positive clip holds a correctly aligned call (rating 0 is dropped, 1–3 kept). It does not restrict training or testing by loudness, so no figure shows it; loudness is the measured SNR. 3 annotated calls have no SNR and are left out of 3b.
 
 The per-call SNR file has "v14" in its name, but the SNR it holds belongs to the calls, not to the model. Only its `snr_ds` column is used.
 
-## Figure 4: deployment (`fig_4_deployment.py`)
+## Figure 4: BirdNET (`fig_4_birdnet.py`)
+
+| Panel | Shows | Reads |
+|---|---|---|
+| a–c | BirdNET 3.0 vs v15 on the same 3 s windows (1 s hop): all calls, audible ≥ 21 dB, bouts; v15 at 5 ms dashed; 10/h line; open circles mark BirdNET 0.8 and v15 1.0 | `compare_birdnet3.0_hop1_vs_<v15>.csv` (`--hop 3` for the hop-3 table) |
+
+The 1 s hop is the decided choice: it is how BirdNET was run and gives BirdNET its strongest result. BirdNET's default 3 s hop belongs in one sentence of the methods or a supplementary panel (`--hop 3` draws `fig_4_birdnet_hop3.*`). At 0.8, the 3 s hop finds 28 % of calls at 0.7 false alarms/h, against 40 % at 2.5/h with the 1 s hop. At ≤ 10 false alarms/h, BirdNET's best is 65 % against 69 %, and v15's is 20 % with either hop.
+
+## Figure 5: deployment (`fig_5_deployment.py`)
 
 There is no chip data yet, so every panel is a labelled placeholder that names the file it will read. Once that file exists, the panel draws itself from it.
 
@@ -53,9 +59,10 @@ There is no chip data yet, so every panel is a labelled placeholder that names t
 | c | Calls found vs false alarms per hour for chip and simulation, on the recordings the chip ran whole | the same run's `annotated_trace.npz` |
 | d | Power per rail (IO, analogue, digital), idle vs during playback | `data/xylo/idle.npz` and the newest `data/xylo/realtime_*.npz` (`--idle`, `--playback`) |
 
-`--accelerated data/xylo/test_torch --name fig_4_deployment_TEST_torch` exercises panels a and b on the torch smoke-test run, and each panel is stamped "torch backend, not the chip".
+Not drawn yet: the delay the chip adds to figure 3d's latency. It would be each call's chip alarm time in the real-time playback minus its simulated alarm time, and needs that run to record alarm timestamps against the audio.
+
+`--accelerated data/xylo/test_torch --name fig_5_deployment_TEST_torch` exercises panels a and b on the torch smoke-test run, and each panel is stamped "torch backend, not the chip".
 
 ## Open choices
 
-1. **Figure split.** Figure 3 holds both validation (a–c) and the BirdNET comparison (d–f). They could be split into two figures, which would make deployment figure 5.
-2. **Example window (1c).** The automatic pick lands on YACHOOP, the best site at 59 % found. It shows 6 found, 3 missed and 0 false alarms. A second example from KEMINFR, the failure site, would be more representative. `--start` picks another window in the same recording; another recording needs a `FILE` change.
+1. **Example window (1c).** The automatic pick lands on YACHOOP, the best site at 59 % found. It shows 6 found, 3 missed and 0 false alarms. A second example from KEMINFR, the failure site, would be more representative. `--start` picks another window in the same recording; another recording needs a `FILE` change.

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Figure 4. The final model on the XyloAudio 3 dev kit.
+Figure 5. The final model on the XyloAudio 3 dev kit.
 
 No chip data exists yet. Every panel draws from the files the deployment
 scripts write, and draws a labelled placeholder where a file is missing, so
@@ -28,8 +28,8 @@ A run on another backend (xylo_accelerated.py --backend torch or xylosim) can
 stand in with --accelerated; the panels then say which backend they show, so a
 software check can never pass for the chip.
 
-    python scripts/fig_4_deployment.py
-    python scripts/fig_4_deployment.py --accelerated data/xylo/test_torch   # layout check
+    python scripts/fig_5_deployment.py
+    python scripts/fig_5_deployment.py --accelerated data/xylo/test_torch   # layout check
 """
 
 import argparse
@@ -216,7 +216,7 @@ def main():
                    help='an idle real-time session')
     p.add_argument('--playback', type=Path, default=None,
                    help='a real-time playback session (default: the newest realtime_*.npz)')
-    p.add_argument('--name', default='fig_4_deployment')
+    p.add_argument('--name', default='fig_5_deployment')
     args = p.parse_args()
     if args.playback is None:
         found = sorted(XYLO.glob('realtime_*.npz'), key=lambda f: f.stat().st_mtime)
