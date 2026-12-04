@@ -63,6 +63,8 @@ Not drawn yet: the delay the chip adds to figure 3d's latency. It would be each 
 
 `--accelerated data/xylo/test_torch --name fig_5_deployment_TEST_torch` exercises panels a and b on the torch smoke-test run, and each panel is stamped "torch backend, not the chip".
 
-## Open choices
+## Decided
 
-1. **Example window (1c).** The automatic pick lands on YACHOOP, the best site at 59 % found. It shows 6 found, 3 missed and 0 false alarms. A second example from KEMINFR, the failure site, would be more representative. `--start` picks another window in the same recording; another recording needs a `FILE` change.
+**Example window (1c).** There is one example: YACHOOP, the best site at 59 % found. It shows 6 found, 3 missed and 0 false alarms. No second example from KEMINFR is drawn. If a reviewer asks, more activity windows can go into the supplement. `--start` picks another window in the same recording; another recording needs a `FILE` change.
+
+There are no open figure choices.
