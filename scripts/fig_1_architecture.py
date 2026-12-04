@@ -7,8 +7,9 @@ Figure 1. The detector and how it was trained.
      (16 inputs, 192 LIF, 3 x 64 LIF, 1 readout; 5 ms steps) -> readout
      potential against a threshold -> alarm
   b  training data and procedure: BirdNET >= 0.8 candidates on OKEON
-     recordings checked by hand, sites split into train / tune / test folds,
-     clips stitched into sequences of four,
+     recordings, each checked by hand for a correctly aligned call, sites
+     split into train / tune / test folds, clips stitched into sequences of
+     four,
      quantisation-aware training
   c  the network at work on 40 s of a held-out field recording (YACHOOP):
      spectrogram with the hand-marked calls, AFE input, the spikes of every
@@ -194,7 +195,7 @@ def panel_training(ax):
     # 1. what the clips are
     ax.text(0.0, top, 'labelled clips', fontsize=fs.FONT - 1, color=C['muted'], va='top')
     box(ax, 0.0, 0.42, 0.2, 0.5, 'OKEON recordings, 20 sites:\n'
-        'BirdNET ≥ 0.8 candidates,\n2.5 s clips rated by hand,\nquality 1–3 kept')
+        'BirdNET ≥ 0.8 candidates,\n2.5 s clips, each checked\nby hand for an aligned call')
     box(ax, 0.0, 0.0, 0.2, 0.34, 'negatives: other species\n(prevalence weighted)\n'
         'and background noise')
     arrow(ax, 0.2, 0.45, 0.225, 0.45)

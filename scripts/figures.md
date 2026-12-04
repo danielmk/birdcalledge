@@ -11,7 +11,7 @@ The operating threshold in every figure is `figstyle.THRESHOLD = 1.0`. The netwo
 | Panel | Shows | Reads |
 |---|---|---|
 | a | Pipeline schematic: audio → AFE (16 channels, divisive normalisation) → 16 → 192 LIF → 64 → 64 → 64 → readout, 5 ms steps → readout vs threshold → alarm | nothing (drawn) |
-| b | Training schematic: BirdNET ≥ 0.8 candidates on OKEON clips, rated by hand; negatives; site folds; four clips stitched into one 10 s sequence; QAT ramp 0 → 1500, held to 2500 | nothing (drawn); counts from `birdcalledge/folds.py` and the v15 log |
+| b | Training schematic: BirdNET ≥ 0.8 candidates on OKEON clips, each checked by hand for a correctly aligned call; negatives; site folds; four clips stitched into one 10 s sequence; QAT ramp 0 → 1500, held to 2500 | nothing (drawn); counts from `birdcalledge/folds.py` and the v15 log |
 | c | 40 s of YACHOOP_20180606 (410–450 s): spectrogram with hand-marked calls found/missed, AFE input rate, spikes of all four hidden layers, readout vs 1.0 | `data/figures/source/activity_<v15>_YACHOOP_20180606_060000_410.npz` |
 
 Panel c is the only panel whose data came from running a network. `--compute-activity` runs v15 once and writes the source file; normal runs only read it. That run reproduced the saved trace exactly (max difference 0). The window is picked from the saved trace with `plot_spiking_example.pick_window`. Its rule is the 40 s with the most calls, at least two found and two missed.
@@ -28,9 +28,11 @@ Panel c is the only panel whose data came from running a network. `--compute-act
 | Panel | Shows | Reads |
 |---|---|---|
 | a | Calls found vs false alarms per hour over the threshold sweep, at 5 ms resolution (onset rule). 1.0 is marked: 28.8 % found, 40 false alarms/h. 1.058 (tune fold) is marked smaller | `data/evaluation/annotated_v15.csv` |
-| b | Share of calls found by call SNR at 1.0 (4 dB bins, 95 % Wilson intervals, n per bin). Below it, the median and IQR SNR of each human quality rating (q1 18, q2 29, q3 39 dB) | `annotated_<v15>_trace.npz` scored with `evaluate_annotated.classify`, `annotated_v14_2500_call_snr.csv` (`snr_ds`), `data/dataset_folds.h5` (`quality_rating`, `snr_db`) |
+| b | Share of calls found by call SNR at 1.0 (4 dB bins, 95 % Wilson intervals, n per bin) | `annotated_<v15>_trace.npz` scored with `evaluate_annotated.classify`, `annotated_v14_2500_call_snr.csv` (`snr_ds`) |
 | c | Per site at 1.0: share of calls found and false alarms per hour, with recordings as dots | `annotated_v15.csv` |
 | d–f | BirdNET 3.0 vs v15 on the same 3 s windows (1 s hop): all calls, audible ≥ 21 dB, bouts; v15 at 5 ms dashed; 10/h line; open circles mark BirdNET 0.8 and v15 1.0 | `compare_birdnet3.0_hop1_vs_<v15>.csv` (`--hop 3` for the hop-3 table) |
+
+The hand quality rating is used only to check that each positive clip holds a correctly aligned call (rating 0 is dropped, 1–3 kept). It does not restrict training or testing by loudness, so no figure shows it; loudness is the measured SNR. 3 annotated calls have no SNR and are left out of 3b.
 
 The per-call SNR file has "v14" in its name, but the SNR it holds belongs to the calls, not to the model. Only its `snr_ds` column is used.
 
@@ -52,4 +54,3 @@ There is no chip data yet, so every panel is a labelled placeholder that names t
 1. **BirdNET window hop.** Panels 3d–f use the 1 s hop, which is how BirdNET was run. `--hop 3` draws BirdNET's default instead (`fig_3_validation_hop3.*`).
 2. **Figure split.** Figure 3 holds both validation (a–c) and the BirdNET comparison (d–f). They could be split into two figures, which would make deployment figure 5.
 3. **Example window (1c).** The automatic pick lands on YACHOOP, the best site at 59 % found. It shows 6 found, 3 missed and 0 false alarms. A second example from KEMINFR, the failure site, would be more representative. `--start` picks another window in the same recording; another recording needs a `FILE` change.
-4. **Quality-rating ranges (3b)** pool all labelled positives across the five folds (3656, 1754 and 446 clips for q1–q3). The 3 annotated calls without a dataset SNR are left out of 3b.

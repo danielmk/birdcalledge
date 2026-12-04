@@ -7,9 +7,7 @@ in training or tuning), and against BirdNET on the same recordings.
   a  calls found against false alarms per hour as the readout threshold is
      swept, at the network's own 5 ms resolution; the trained
      threshold 1.0 (operating point) and the tune-fold threshold 1.058 marked
-  b  share of calls found by how far each call stands above the noise, with the
-     dB range of each human quality rating in the labelled clips (all
-     five folds) on the same axis
+  b  share of calls found by how far each call stands above the noise
   c  per site, at threshold 1.0: calls found and false alarms per hour
   d-f  BirdNET and v15 scored on the same 3 s windows (1 s hop): all calls,
      audible calls, calling bouts; v15 at 5 ms resolution dashed
@@ -20,7 +18,6 @@ Reads only saved results:
   data/evaluation/annotated_v14_2500_call_snr.csv  per-call SNR (snr_ds; a property of
                                                    the call, not of v14)
   data/evaluation/compare_birdnet3.0_hop1_vs_<v15>.csv          (compare_birdnet_annotated.py)
-  data/dataset_folds.h5  quality_rating and snr_db of the training clips
   data/annotations/      the hand annotations
 
     python scripts/fig_3_validation.py
@@ -74,23 +71,6 @@ def per_call_found(threshold):
     return pd.DataFrame(rows)
 
 
-def quality_ranges():
-    """Quartiles and median of the dataset SNR per quality rating, positives only."""
-    import tables
-    q, s, sp = [], [], []
-    with tables.open_file(str(fs.DATA / 'dataset_folds.h5')) as f:
-        for g in ('train', 'tune', 'test'):
-            node = f.get_node('/' + g)
-            q.append(node.quality_rating[:])
-            s.append(node.snr_db[:])
-            sp.append(node.samples.col('species'))
-    q, s, sp = np.concatenate(q), np.concatenate(s), np.concatenate(sp)
-    pos = (sp == b'Ruddy Kingfisher') & np.isfinite(s)
-    return {int(k): np.percentile(s[pos & (q == k)], [25, 50, 75])
-            for k in (1, 2, 3)} | {'n': {int(k): int((pos & (q == k)).sum())
-                                        for k in (1, 2, 3)}}
-
-
 def panel_sweep(ax, v15):
     cv = v15.sort_values('threshold')
     ax.plot(cv.fa_h, cv.recall, color=C['v15'], lw=1.4, marker='o', ms=2.2, zorder=3)
@@ -113,7 +93,7 @@ def panel_sweep(ax, v15):
                  fontsize=fs.FONT - 1)
 
 
-def panel_snr(ax, axq, calls, quality):
+def panel_snr(ax, calls):
     bins = np.arange(0, 33, 4)
     c = calls[np.isfinite(calls.snr)]
     idx = np.digitize(c.snr, bins) - 1
@@ -140,26 +120,11 @@ def panel_snr(ax, axq, calls, quality):
     ax.set_ylim(0, 1.13)
     ax.set_yticks([0, 0.2, 0.4, 0.6, 0.8, 1.0])
     ax.set_ylabel('share of calls found')
-    ax.tick_params(labelbottom=False)
     ax.set_title(f'field calls by loudness, v15 at {fs.THRESHOLD:.1f}',
                  color=C['muted'], fontsize=fs.FONT - 1)
 
-    # quality ratings of the training clips, on the same dB axis
-    for row, k_ in enumerate((1, 2, 3)):
-        q25, q50, q75 = quality[k_]
-        y = 3 - row
-        axq.plot([q25, q75], [y, y], color=C['muted'], lw=3, solid_capstyle='butt')
-        axq.plot([q50], [y], '|', color=C['text'], ms=6, mew=1.2)
-        axq.text(q75 + 0.8, y, f'q{k_}', va='center',
-                 fontsize=fs.FONT - 2, color=C['text'])
-    axq.set_ylim(0.4, 3.6)
-    axq.set_yticks([])
-    axq.spines['left'].set_visible(False)
-    axq.set_xlabel('call SNR (dB)')
-    axq.text(0.5, 1.6, 'quality rating\nof labelled clips\n(median, IQR)',
-             fontsize=fs.FONT - 2, color=C['muted'], va='center')
+    ax.set_xlabel('call SNR (dB)')
     ax.set_xlim(0, 48)
-    axq.set_xlim(0, 48)
 
 
 def panel_sites(ax_r, ax_f, v15_csv):
@@ -238,22 +203,20 @@ def main():
 
     v15 = sweep_curve(fs.EVAL / 'annotated_v15.csv', fs.V15)
     calls = per_call_found(fs.THRESHOLD)
-    quality = quality_ranges()
     curves = pd.read_csv(fs.EVAL / f'compare_birdnet3.0_hop{args.hop}_vs_{Path(fs.V15).stem}.csv')
 
     fig = plt.figure(figsize=(fs.DOUBLE, 5.4))
     outer = fig.add_gridspec(2, 1, height_ratios=[1.15, 1], hspace=0.55)
     top = outer[0].subgridspec(1, 3, width_ratios=[1, 1, 1.15], wspace=0.55)
     ax_a = fig.add_subplot(top[0])
-    gb = top[1].subgridspec(2, 1, height_ratios=[3, 1.1], hspace=0.08)
-    ax_b, ax_bq = fig.add_subplot(gb[0]), fig.add_subplot(gb[1])
+    ax_b = fig.add_subplot(top[1])
     gc = top[2].subgridspec(1, 2, width_ratios=[1, 1], wspace=0.12)
     ax_c1, ax_c2 = fig.add_subplot(gc[0]), fig.add_subplot(gc[1])
     bot = outer[1].subgridspec(1, 3, wspace=0.08)
     axes_d = [fig.add_subplot(bot[i]) for i in range(3)]
 
     panel_sweep(ax_a, v15)
-    panel_snr(ax_b, ax_bq, calls, quality)
+    panel_snr(ax_b, calls)
     panel_sites(ax_c1, ax_c2, fs.EVAL / 'annotated_v15.csv')
     panel_birdnet(axes_d, curves)
 
