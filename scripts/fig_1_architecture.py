@@ -1,0 +1,366 @@
+# -*- coding: utf-8 -*-
+"""
+Figure 1. The detector and how it was trained.
+
+  a  the pipeline as it runs on the XyloAudio 3: audio -> analogue front end
+     (16 band-pass channels, divisive normalisation, spikes) -> SynNetQAT
+     (16 inputs, 192 LIF, 3 x 64 LIF, 1 readout; 5 ms steps) -> readout
+     potential against a threshold -> alarm
+  b  training data and procedure: BirdNET >= 0.8 candidates on OKEON
+     recordings checked by hand, sites split into train / tune / test folds,
+     clips stitched into sequences of four (v15) or run one at a time (v14),
+     quantisation-aware training
+  c  the network at work on 40 s of a held-out field recording (YACHOOP):
+     spectrogram with the hand-marked calls, AFE input, the spikes of every
+     hidden layer and the readout potential against the operating threshold
+
+Panel c needs the network's activity, which is the one thing here that comes
+from running the network. It is computed once and saved; the figure reads the
+saved file:
+
+    python scripts/fig_1_architecture.py --compute-activity   # once, runs v15
+    python scripts/fig_1_architecture.py
+
+Reads:
+  data/figures/source/activity_<v15>_<recording>_<start>.npz  (--compute-activity)
+  data/evaluation/annotated_<v15>_trace.npz   to pick the window
+  data/annotations/, data/audio_cache/ (the AFE raster), the recording's audio
+"""
+
+import argparse
+import warnings
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+
+import figstyle as fs
+from figstyle import C
+
+warnings.filterwarnings('ignore')
+
+FILE = 'YACHOOP_20180606_060000.flac'
+LENGTH = 40.0
+SOURCE = fs.OUT / 'source'
+
+
+def activity_path(start):
+    return SOURCE / f'activity_{Path(fs.V15).stem}_{Path(FILE).stem}_{int(start)}.npz'
+
+
+def pick_start():
+    """The 40 s with the most calls holding at least two found and two missed,
+    at the operating threshold, from the saved readout trace (no network run)."""
+    import evaluate_annotated as ev
+    import plot_spiking_example as pse
+    from birdcalledge import annotation
+
+    ann = next(a for a in annotation.load_all(fs.DATA / 'annotations') if a.filename == FILE)
+    tr = np.load(fs.EVAL / f'annotated_{Path(fs.V15).stem}_trace.npz')
+    rule = SimpleNamespace(merge=fs.MERGE, early=fs.EARLY, late=fs.LATE)
+    return float(pse.pick_window(ann, tr[FILE], float(tr['dt']), fs.THRESHOLD, LENGTH, rule))
+
+
+def compute_activity(start):
+    """Run v15 from rest to the end of the window and save what panel c shows."""
+    import soundfile as sf
+    import torch
+    from scipy.signal import spectrogram
+
+    import birdcalledge
+    import evaluate_annotated as ev
+    import field_continuous
+    from birdcalledge import annotation
+
+    ann = next(a for a in annotation.load_all(fs.DATA / 'annotations') if a.filename == FILE)
+    net = birdcalledge.nets.load_trained(ev.ckpt_dir / fs.V15, output='vmem')
+    dt = net.dt
+    raster = field_continuous.encode(ann.filename, ann.duration, dt)
+    t0, t1 = start, start + LENGTH
+    i0, n1 = int(round(t0 / dt)), int(round(t1 / dt))
+    net.reset_state()
+    with torch.no_grad():
+        y, _, rec = net(torch.from_numpy(raster[None, :n1].astype(np.float32)), record=True)
+    full = y[0, :, 0].numpy()
+    layers = [k for k in rec if k.endswith('_neurons') and k != 'out_neurons']
+
+    # the saved trace and this run should agree; say so if they do not
+    saved = np.load(fs.EVAL / f'annotated_{Path(fs.V15).stem}_trace.npz')[FILE][:n1]
+    print(f'max |readout - saved trace| over 0-{t1:.0f} s: {np.abs(full - saved).max():.2e}')
+
+    rule = SimpleNamespace(merge=fs.MERGE, early=fs.EARLY, late=fs.LATE)
+    runs, hit, _, false = ev.classify(ann, full, dt, fs.THRESHOLD, rule)
+    calls = np.array(ann.call_periods()).reshape(-1, 2)
+
+    audio, sr = sf.read(str(annotation.recording_path(FILE)), dtype='float32', always_2d=True)
+    audio = audio[int(t0 * sr):int(t1 * sr), 0]
+    f, ts, S = spectrogram(audio, fs=sr, nperseg=1024, noverlap=768)
+    sel = f <= 6000
+    db = 10 * np.log10(S[sel] + 1e-12)
+    db -= np.median(db, axis=1, keepdims=True)
+
+    SOURCE.mkdir(parents=True, exist_ok=True)
+    out = activity_path(start)
+    np.savez_compressed(
+        out, recording=FILE, checkpoint=fs.V15, threshold=fs.THRESHOLD, t0=t0, t1=t1, dt=dt,
+        readout=full[i0:], input=raster[i0:n1].astype(np.int8),
+        layers=np.array(layers), **{f'spikes_{k}': rec[k]['spikes'][0, i0:].numpy().astype(np.int8)
+                                    for k in layers},
+        calls=calls, found=hit.any(axis=0), runs=runs, false=false,
+        spec_f=f[sel], spec_t=ts, spec_db=db.astype(np.float32))
+    print(f'written {out}')
+
+
+# --- schematic helpers -----------------------------------------------------------
+
+def box(ax, x, y, w, h, text, fc='white', ec=None, fontsize=fs.FONT - 1, **kw):
+    from matplotlib.patches import FancyBboxPatch
+    ax.add_patch(FancyBboxPatch((x, y), w, h, boxstyle='round,pad=0,rounding_size=0.02',
+                                fc=fc, ec=ec or C['line'], lw=0.7, **kw))
+    ax.text(x + w / 2, y + h / 2, text, ha='center', va='center', fontsize=fontsize,
+            color=C['text'], linespacing=1.25)
+
+
+def arrow(ax, x0, y0, x1, y1, colour=None):
+    ax.annotate('', (x1, y1), (x0, y0),
+                arrowprops=dict(arrowstyle='-|>', color=colour or C['muted'], lw=0.8,
+                                shrinkA=0, shrinkB=0, mutation_scale=7))
+
+
+def rect(ax, x, y, w, h, **kw):
+    from matplotlib.patches import Rectangle
+    ax.add_patch(Rectangle((x, y), w, h, **kw))
+
+
+def panel_pipeline(ax):
+    ax.set_xlim(0, 1)
+    ax.set_ylim(-0.12, 1.05)
+    ax.axis('off')
+    mid = 0.48
+
+    # what runs on the chip
+    rect(ax, 0.1, -0.1, 0.8, 1.13, fc='none', ec=C['muted'], lw=0.7, ls=(0, (3, 2)))
+    ax.text(0.105, 1.0, 'XyloAudio 3', fontsize=fs.FONT - 1, color=C['muted'], va='top')
+
+    box(ax, 0.0, mid - 0.18, 0.07, 0.36, 'audio\n(mic)')
+    arrow(ax, 0.07, mid, 0.125, mid)
+    box(ax, 0.125, mid - 0.34, 0.15, 0.68, 'analogue front end\n16 band-pass channels\n'
+        'divisive normalisation\n→ spike counts')
+    arrow(ax, 0.275, mid, 0.315, mid)
+
+    # SynNetQAT as columns of neurons, height ~ log(size)
+    sizes = [16, 192, 64, 64, 64, 1]
+    names = ['input', 'LIF', 'LIF', 'LIF', 'LIF', 'readout']
+    xs = np.linspace(0.335, 0.655, len(sizes))
+    for i, (x, n, name) in enumerate(zip(xs, sizes, names)):
+        hh = 0.1 + 0.4 * np.log(n + 1) / np.log(193)
+        fc = C['v15'] if 0 < i < 5 else ('white' if i == 0 else C['text'])
+        from matplotlib.patches import FancyBboxPatch
+        ax.add_patch(FancyBboxPatch((x - 0.012, mid - hh / 2), 0.024, hh,
+                                    boxstyle='round,pad=0,rounding_size=0.008', fc=fc,
+                                    ec=C['line'] if i == 0 else 'none', lw=0.7))
+        ax.text(x, mid + hh / 2 + 0.03, f'{name}\n{n}', ha='center', va='bottom',
+                fontsize=fs.FONT - 1, linespacing=1.1)
+        if i:
+            arrow(ax, xs[i - 1] + 0.013, mid, x - 0.013, mid)
+    ax.text(xs.mean(), -0.06, 'SynNetQAT · leaky integrate-and-fire · integer weights '
+            '· 5 ms steps', ha='center', va='bottom', fontsize=fs.FONT - 1)
+    arrow(ax, xs[-1] + 0.013, mid, 0.715, mid)
+
+    # readout potential against the threshold
+    t = np.linspace(0, 1, 200)
+    v = 0.25 + 0.9 * np.exp(-((t - 0.55) / 0.08) ** 2) + 0.05 * np.sin(23 * t)
+    x0, w, y0, hh = 0.72, 0.16, mid - 0.25, 0.5
+    ax.fill_between(x0 + w * t, y0, y0 + hh * 1.15 / 1.3, where=v >= 1.0, color=C['found'],
+                    alpha=0.3, lw=0)
+    ax.plot(x0 + w * t, y0 + hh * v / 1.3, color=C['text'], lw=0.8)
+    ax.plot([x0, x0 + w], [y0 + hh / 1.3] * 2, color=C['muted'], lw=0.6, ls=(0, (2, 1.5)))
+    ax.text(x0 + w + 0.002, y0 + hh / 1.3, 'threshold', fontsize=fs.FONT - 2,
+            color=C['muted'], va='center', ha='right', backgroundcolor='white')
+    ax.text(x0 + w / 2, 0.92, 'readout potential', ha='center', va='top',
+            fontsize=fs.FONT - 1)
+    ax.text(x0 + w / 2, y0 - 0.05, 'above threshold = alarm', ha='center', va='top',
+            fontsize=fs.FONT - 2, color=C['text'])
+    arrow(ax, 0.88, mid, 0.935, mid)
+    box(ax, 0.935, mid - 0.18, 0.065, 0.36, 'alarm')
+
+
+def panel_training(ax):
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+    ax.axis('off')
+    top = 1.0
+
+    # 1. what the clips are
+    ax.text(0.0, top, 'labelled clips', fontsize=fs.FONT - 1, color=C['muted'], va='top')
+    box(ax, 0.0, 0.42, 0.2, 0.5, 'OKEON recordings, 20 sites:\n'
+        'BirdNET ≥ 0.8 candidates,\n2.5 s clips rated by hand,\nquality 1–3 kept')
+    box(ax, 0.0, 0.0, 0.2, 0.34, 'negatives: other species\n(prevalence weighted)\n'
+        'and background noise')
+    arrow(ax, 0.2, 0.45, 0.225, 0.45)
+
+    # 2. folds by site
+    ax.text(0.225, top, 'split by site (five folds of four)', fontsize=fs.FONT - 1,
+            color=C['muted'], va='top')
+    rows = [('train', 'folds 0, 1, 3 · 12 sites', 0.62, C['v15']),
+            ('tune', 'fold 4 · 4 sites · threshold', 0.34, C['muted']),
+            ('test', 'fold 2 · 4 sites · 24 annotated\nrecordings, 2.80 h, 712 calls',
+             0.02, C['text'])]
+    for name, text, y, colour in rows:
+        rect(ax, 0.225, y, 0.01, 0.22, fc=colour, lw=0)
+        ax.text(0.242, y + 0.11, name, fontsize=fs.FONT - 1, va='center', fontweight='bold')
+        ax.text(0.282, y + 0.11, text, fontsize=fs.FONT - 1, va='center', linespacing=1.2)
+    arrow(ax, 0.485, 0.45, 0.52, 0.45)
+
+    # 3. one training sequence
+    ax.text(0.52, top, 'one training sequence', fontsize=fs.FONT - 1, color=C['muted'],
+            va='top')
+    w = 0.045
+    for name, n, colour, y, text in (
+            ('v14', 1, C['v14'], 0.62, 'one 2.5 s clip, from rest'),
+            ('v15', 4, C['v15'], 0.2, 'four clips joined (10 s), state\n'
+                                      'carried across clip boundaries')):
+        ax.text(0.52, y + 0.11, name, fontsize=fs.FONT - 1, va='center', fontweight='bold')
+        for i in range(n):
+            call = i % 2 == 0
+            rect(ax, 0.555 + i * w, y, w - 0.004, 0.22, fc=colour if call else 'white',
+                 ec=colour, lw=0.8)
+        ax.text(0.555, y - 0.03, text, fontsize=fs.FONT - 2, va='top', linespacing=1.15)
+    ax.text(0.555 + w + 0.012, 0.73, 'filled: kingfisher\nopen: negative',
+            fontsize=fs.FONT - 2, color=C['muted'], va='center', linespacing=1.15)
+    arrow(ax, 0.79, 0.45, 0.825, 0.45)
+
+    # 4. quantisation-aware training
+    ax.text(0.825, top, 'quantisation-aware training', fontsize=fs.FONT - 1,
+            color=C['muted'], va='top')
+    x0, w, y0, h = 0.88, 0.115, 0.3, 0.42
+    ax.plot(x0 + w * np.array([0, 0.6, 1.0]), y0 + h * np.array([0, 1, 1]),
+            color=C['text'], lw=1.0)
+    ax.plot([x0, x0 + w], [y0, y0], color=C['line'], lw=0.6)
+    ax.plot([x0, x0], [y0, y0 + h], color=C['line'], lw=0.6)
+    ax.text(x0 - 0.006, y0 + h, 'integer', ha='right', va='center', fontsize=fs.FONT - 2)
+    ax.text(x0 - 0.006, y0, 'float', ha='right', va='center', fontsize=fs.FONT - 2)
+    for ep in (0, 1500, 2500):
+        ax.text(x0 + w * ep / 2500, y0 - 0.04, f'{ep}', ha='center', va='top',
+                fontsize=fs.FONT - 2)
+    ax.text(x0 + w / 2, y0 - 0.17, 'epoch (1024 clips)', ha='center', va='top',
+            fontsize=fs.FONT - 2, color=C['muted'])
+    ax.text(x0 + w / 2, y0 + h + 0.06, 'weights', ha='center', va='bottom',
+            fontsize=fs.FONT - 2, color=C['muted'])
+
+def panel_activity(fig, spec, d):
+    t0, t1, dt = float(d['t0']), float(d['t1']), float(d['dt'])
+    readout = d['readout']
+    t = t0 + np.arange(len(readout)) * dt
+    layers = [str(k) for k in d['layers']]
+    spikes = {k: d[f'spikes_{k}'] for k in layers}
+    calls, found = d['calls'], d['found']
+    in_win = (calls[:, 1] > t0) & (calls[:, 0] < t1)
+
+    heights = [1.6, 0.8] + [1.5 if s.shape[1] > 100 else 0.8 for s in spikes.values()] + [1.1]
+    gs = spec.subgridspec(len(heights), 1, height_ratios=heights, hspace=0.12)
+    axes = [fig.add_subplot(gs[i]) for i in range(len(heights))]
+    for ax in axes[1:]:
+        ax.sharex(axes[0])
+
+    ax = axes[0]
+    ax.imshow(d['spec_db'], origin='lower', aspect='auto', cmap='Greys',
+              extent=(t0, t0 + d['spec_t'][-1], 0, d['spec_f'][-1] / 1000),
+              vmin=np.percentile(d['spec_db'], 50), vmax=np.percentile(d['spec_db'], 99.7),
+              rasterized=True)
+    for (a, b), fd in zip(calls[in_win], found[in_win]):
+        ax.plot([a, b], [5.55, 5.55], color=C['found'] if fd else C['missed'], lw=4,
+                solid_capstyle='butt')
+    ax.set_ylabel('kHz')
+    ax.set_yticks([0, 3, 6])
+    n_f, n_m = int(found[in_win].sum()), int((~found[in_win]).sum())
+    ax.text(1.005, 0.95, f'hand-marked calls:\n■ found ({n_f})', transform=ax.transAxes,
+            va='top', fontsize=fs.FONT - 2, color=C['found'])
+    ax.text(1.005, 0.55, f'■ missed ({n_m})', transform=ax.transAxes, va='top',
+            fontsize=fs.FONT - 2, color=C['missed'])
+
+    # the AFE fires on most steps in every channel: show its rate above median
+    x_in = d['input'].astype(float)
+    k = max(1, int(round(0.05 / dt)))
+    rate = np.stack([np.convolve(x_in[:, c], np.ones(k) / (k * dt), 'same')
+                     for c in range(x_in.shape[1])])
+    rate -= np.median(rate, axis=1, keepdims=True)
+    axes[1].imshow(rate, origin='lower', aspect='auto', cmap='Greys',
+                   extent=(t0, t1, -0.5, x_in.shape[1] - 0.5), vmin=0,
+                   vmax=np.percentile(rate, 99.5), rasterized=True)
+    axes[1].set_ylabel('input\n16', rotation=0, ha='right', va='center')
+    axes[1].set_yticks([])
+
+    call_mask = np.zeros(len(t), bool)
+    for a, b in calls[in_win]:
+        call_mask |= (t >= a) & (t <= b + 0.3)
+    for ax, (key, s) in zip(axes[2:-1], spikes.items()):
+        order = np.argsort(s[call_mask].mean(0) - s[~call_mask].mean(0))
+        ti, ni = np.nonzero(s[:, order])
+        ax.scatter(t[ti], ni, s=0.25, c=C['v15'], marker='|', linewidths=0.3, rasterized=True)
+        ax.set_ylim(-0.5, s.shape[1] - 0.5)
+        ax.set_yticks([])
+        ax.set_ylabel(f'LIF\n{s.shape[1]}', rotation=0, ha='right', va='center')
+        hz = s.sum() / s.shape[1] / (len(t) * dt)
+        ax.text(1.005, 0.5, f'{hz:.1f} Hz', transform=ax.transAxes, va='center',
+                fontsize=fs.FONT - 2, color=C['muted'])
+
+    ax = axes[-1]
+    ax.plot(t, readout, color=C['text'], lw=0.6)
+    th = float(d['threshold'])
+    ax.axhline(th, color=C['muted'], lw=0.6, ls=(0, (2, 1.5)))
+    for (a, b), fa in zip(d['runs'], d['false']):
+        if b > t0 and a < t1:
+            ax.axvspan(a, b, color=C['false'] if fa else C['found'], alpha=0.3, lw=0)
+    ax.set_ylabel('readout', rotation=0, ha='right', va='center')
+    vis = [(a, b, fa) for (a, b), fa in zip(d['runs'], d['false']) if b > t0 and a < t1]
+    n_hit = sum(1 for *_, fa in vis if not fa)
+    n_false = sum(1 for *_, fa in vis if fa)
+    ax.text(1.005, 1.0, f'- - threshold {th:g}', transform=ax.transAxes, va='top',
+            fontsize=fs.FONT - 2, color=C['muted'])
+    ax.text(1.005, 0.68, f'■ alarm on a call ({n_hit})', transform=ax.transAxes, va='top',
+            fontsize=fs.FONT - 2, color=C['found'])
+    ax.text(1.005, 0.36, f'■ false alarm ({n_false})', transform=ax.transAxes, va='top',
+            fontsize=fs.FONT - 2, color=C['false'])
+    ax.set_xlim(t0, t1)
+    ax.set_xlabel(f'time in recording {Path(str(d["recording"])).stem} (s)')
+    for a in axes[:-1]:
+        a.tick_params(labelbottom=False, bottom=False)
+        a.spines['bottom'].set_visible(False)
+    for a in axes[1:-1]:
+        a.spines['left'].set_visible(False)
+    return axes
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--compute-activity', action='store_true',
+                   help='run v15 once over the example window and save its activity')
+    p.add_argument('--start', type=float, help='window start in s (default: picked)')
+    args = p.parse_args()
+    start = args.start if args.start is not None else pick_start()
+    if args.compute_activity:
+        compute_activity(start)
+    path = activity_path(start)
+    if not path.exists():
+        raise SystemExit(f'{path} is missing: run once with --compute-activity')
+
+    fs.setup()
+    import matplotlib.pyplot as plt
+
+    fig = plt.figure(figsize=(fs.DOUBLE, 6.6))
+    gs = fig.add_gridspec(3, 1, height_ratios=[1.05, 1.25, 4.2], hspace=0.22)
+    ax_a = fig.add_subplot(gs[0])
+    ax_b = fig.add_subplot(gs[1])
+    panel_pipeline(ax_a)
+    panel_training(ax_b)
+    axes = panel_activity(fig, gs[2], np.load(path, allow_pickle=True))
+    fs.label(ax_a, 'a', x=0.0, y=0.92)
+    fs.label(ax_b, 'b', x=-0.01, y=0.92)
+    fs.label(axes[0], 'c', x=-0.045, y=0.9)
+    fs.save(fig, 'fig_1_architecture')
+
+
+if __name__ == '__main__':
+    main()
