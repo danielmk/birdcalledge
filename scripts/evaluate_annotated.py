@@ -48,6 +48,11 @@ Several checkpoints, each at its tune-fold threshold as well as at 1.0:
     python scripts/evaluate_annotated.py \\
         --checkpoint synnetqatv14_wide4_epoch_2500.pt \\
         --checkpoint synnetqatv15_stitch4_epoch_2500.pt --tune-threshold
+
+A trace file written elsewhere -- the chip's readout from xylo_accelerated.py,
+say -- scored the same way, next to the simulation:
+
+    python scripts/evaluate_annotated.py         --checkpoint synnetqatv15_stitch4_epoch_2500.pt --from-traces         --traces data/xylo/accelerated_chip_synnetqatv15_stitch4_epoch_2500/annotated_trace.npz
 """
 
 import argparse
@@ -204,8 +209,11 @@ def summarise(df):
 def parse_args():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--checkpoint', action='append', required=True,
+    ap.add_argument('--checkpoint', action='append', default=[],
                     help='filename in data/checkpoints; repeat to compare')
+    ap.add_argument('--traces', action='append', default=[], type=Path,
+                    help='a saved trace file (dt plus one trace per recording) to '
+                         'score as it is, labelled by its directory; repeatable')
     ap.add_argument('--threshold', type=float, action='append', default=None,
                     help='readout thresholds to report (default 1.0); repeatable')
     ap.add_argument('--tune-threshold', action='store_true',
@@ -229,6 +237,8 @@ def parse_args():
 
 def main():
     args = parse_args()
+    if not args.checkpoint and not args.traces:
+        raise SystemExit("give --checkpoint or --traces")
     thresholds = args.threshold or [1.0]
     anns = recordings(args.annotations)
     hours = sum(a.examined_seconds for a in anns) / 3600
@@ -237,14 +247,18 @@ def main():
           f"(overlapping marks merged)", flush=True)
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    tag = args.tag or Path(args.checkpoint[0]).stem
+    labels = list(args.checkpoint) + [f'{t.parent.name}/{t.stem}' for t in args.traces]
+    tag = args.tag or Path(labels[0]).stem
     rasters = None
     rows, reported = [], []
-    for ckpt in args.checkpoint:
-        trace_file = out_dir / f'annotated_{Path(ckpt).stem}_trace.npz'
-        if args.from_traces and trace_file.exists():
+    for ckpt, given in [(c, None) for c in args.checkpoint] + list(zip(labels[len(args.checkpoint):], args.traces)):
+        trace_file = given or out_dir / f'annotated_{Path(ckpt).stem}_trace.npz'
+        if given is not None or (args.from_traces and trace_file.exists()):
             saved = np.load(trace_file)
             dt = float(saved['dt'])
+            missing = [a.filename for a in anns if a.filename not in saved.files]
+            if missing:
+                raise SystemExit(f"{trace_file} has no trace for {missing}")
             traces = [saved[a.filename] for a in anns]
             print(f"\n{ckpt}: traces from {trace_file.name}", flush=True)
         else:
@@ -259,7 +273,7 @@ def main():
                                 **{a.filename: t for a, t in zip(anns, traces)})
 
         ths = list(thresholds)
-        if args.tune_threshold:
+        if args.tune_threshold and given is None:
             t = tune_threshold(ckpt)
             print(f"  tune-fold threshold: {t}")
             if t is not None and t not in ths:
@@ -297,7 +311,7 @@ def main():
     s = summarise(sweep)
     tab = pd.DataFrame({ck: [f"{r:.2f} / {f:5.1f}" for r, f in zip(
         s.loc[ck, 'recall'], s.loc[ck, 'false_alarms_per_h'])]
-        for ck in args.checkpoint}, index=s.loc[args.checkpoint[0]].index)
+        for ck in labels}, index=s.loc[labels[0]].index)
     print(tab.to_string())
     print(f"\nwritten {out_dir / f'annotated_{tag}.csv'}")
 
