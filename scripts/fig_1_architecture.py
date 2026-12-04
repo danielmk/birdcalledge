@@ -6,14 +6,17 @@ Figure 1. The detector and how it was trained.
      call of panel c: its audio -> analogue front end (16 band-pass channels,
      divisive normalisation) -> its input spikes -> SynNetQAT (192 LIF,
      3 x 64 LIF, 1 readout; 5 ms steps) -> its readout potential against the
-     threshold -> alarm
+     threshold, and the readout's spikes -> alarm
   b  training data and procedure: BirdNET >= 0.8 candidates on OKEON
      recordings, each checked by hand for a correctly aligned call, sites
      split into train / tune / test folds, clips stitched into sequences of
      four (quantisation-aware training is shown in figure 2)
   c  the network at work on 40 s of a held-out field recording (YACHOOP):
      spectrogram with the hand-marked calls, AFE input, the spikes of every
-     hidden layer and the readout potential against the operating threshold
+     hidden layer, the readout potential against the operating threshold and
+     the readout's spikes. The potential is the non-resetting readout the
+     evaluation scores; the spikes are the same network with a spiking readout
+     at threshold 1.0 that resets when it fires, which is what the chip emits
 
 Panel c needs the network's activity, which is the one thing here that comes
 from running the network. It is computed once and saved; the figure reads the
@@ -85,6 +88,16 @@ def compute_activity(start):
     full = y[0, :, 0].numpy()
     layers = [k for k in rec if k.endswith('_neurons') and k != 'out_neurons']
 
+    # the readout as the chip runs it: a spiking neuron with threshold 1.0
+    # that resets when it fires (the hidden layers are identical either way)
+    snet = birdcalledge.nets.load_trained(ev.ckpt_dir / fs.V15, output='spikes',
+                                          threshold_out=fs.THRESHOLD)
+    snet.reset_state()
+    with torch.no_grad():
+        ys, _, _ = snet(torch.from_numpy(raster[None, :n1].astype(np.float32)))
+    out_spikes = ys[0, i0:, 0].numpy().astype(np.int8)
+    print(f'readout spikes in the window: {int(out_spikes.sum())}')
+
     # the saved trace and this run should agree; say so if they do not
     saved = np.load(fs.EVAL / f'annotated_{Path(fs.V15).stem}_trace.npz')[FILE][:n1]
     print(f'max |readout - saved trace| over 0-{t1:.0f} s: {np.abs(full - saved).max():.2e}')
@@ -104,7 +117,7 @@ def compute_activity(start):
     out = activity_path(start)
     np.savez_compressed(
         out, recording=FILE, checkpoint=fs.V15, threshold=fs.THRESHOLD, t0=t0, t1=t1, dt=dt,
-        readout=full[i0:], input=raster[i0:n1].astype(np.int8),
+        readout=full[i0:], readout_spikes=out_spikes, input=raster[i0:n1].astype(np.int8),
         layers=np.array(layers), **{f'spikes_{k}': rec[k]['spikes'][0, i0:].numpy().astype(np.int8)
                                     for k in layers},
         calls=calls, found=hit.any(axis=0), runs=runs, false=false,
@@ -151,7 +164,8 @@ def example_call(d, pre=0.25, post=0.35):
     runs = [(max(r0, s0) - s0, min(r1, s1) - s0) for (r0, r1), fa in zip(d['runs'], d['false'])
             if r1 > s0 and r0 < s1]
     return SimpleNamespace(s0=s0, s1=s1, call=(a, b), dt=dt, sr=sr, audio=audio,
-                           input=d['input'][i0:i1], readout=d['readout'][i0:i1], runs=runs)
+                           input=d['input'][i0:i1], readout=d['readout'][i0:i1], runs=runs,
+                           spikes=d['readout_spikes'][i0:i1])
 
 
 def inset(ax, x, y, w, h):
@@ -247,7 +261,11 @@ def panel_pipeline(ax, ex):
     v.set_xlim(0, dur)
     v.text(dur, fs.THRESHOLD, f'threshold {fs.THRESHOLD:.1f}', fontsize=fs.FONT - 2,
            color=C['muted'], va='bottom', ha='right')
-    ax.text(0.785, mid - 0.3, 'above threshold = alarm', ha='center', va='top',
+    sk = inset(ax, 0.69, mid - 0.37, 0.19, 0.08)
+    sk.vlines(np.flatnonzero(ex.spikes) * ex.dt, 0, 1, color=C['text'], lw=0.5)
+    sk.set_xlim(0, dur)
+    sk.set_ylim(0, 1)
+    ax.text(0.785, mid - 0.41, 'readout spike = alarm', ha='center', va='top',
             fontsize=fs.FONT - 2, color=C['text'])
     arrow(ax, 0.885, mid, 0.925, mid)
     box(ax, 0.925, mid - 0.18, 0.075, 0.36, 'alarm')
@@ -305,7 +323,7 @@ def panel_activity(fig, spec, d):
     calls, found = d['calls'], d['found']
     in_win = (calls[:, 1] > t0) & (calls[:, 0] < t1)
 
-    heights = [1.6, 0.8] + [1.5 if s.shape[1] > 100 else 0.8 for s in spikes.values()] + [1.1]
+    heights = [1.6, 0.8] + [1.5 if s.shape[1] > 100 else 0.8 for s in spikes.values()] + [1.1, 0.35]
     gs = spec.subgridspec(len(heights), 1, height_ratios=heights, hspace=0.3)
     axes = [fig.add_subplot(gs[i]) for i in range(len(heights))]
     for ax in axes[1:]:
@@ -317,7 +335,7 @@ def panel_activity(fig, spec, d):
               vmin=np.percentile(d['spec_db'], 50), vmax=np.percentile(d['spec_db'], 99.7),
               rasterized=True)
     for (a, b), fd in zip(calls[in_win], found[in_win]):
-        ax.plot([a, b], [5.55, 5.55], color=C['found'] if fd else C['missed'], lw=4,
+        ax.plot([a, b], [6.5, 6.5], color=C['found'] if fd else C['missed'], lw=3, clip_on=False,
                 solid_capstyle='butt')
     ax.set_ylabel('kHz')
     ax.set_yticks([0, 3, 6])
@@ -353,7 +371,7 @@ def panel_activity(fig, spec, d):
         ax.text(1.005, 0.5, f'{hz:.1f} Hz', transform=ax.transAxes, va='center',
                 fontsize=fs.FONT - 2, color=C['muted'])
 
-    ax = axes[-1]
+    ax = axes[-2]
     ax.plot(t, readout, color=C['text'], lw=0.6)
     th = float(d['threshold'])
     ax.axhline(th, color=C['muted'], lw=0.6, ls=(0, (2, 1.5)))
@@ -370,6 +388,17 @@ def panel_activity(fig, spec, d):
             fontsize=fs.FONT - 2, color=C['found'])
     ax.text(1.005, 0.36, f'■ false alarm ({n_false})', transform=ax.transAxes, va='top',
             fontsize=fs.FONT - 2, color=C['false'])
+    # the readout as a spiking neuron, which is what the chip emits: it fires
+    # at the threshold and resets, so each alarm is a burst of spikes
+    ax = axes[-1]
+    ts = t[d['readout_spikes'] > 0]
+    ax.vlines(ts, 0, 1, color=C['text'], lw=0.4)
+    ax.set_ylim(0, 1)
+    ax.set_yticks([])
+    ax.set_ylabel('readout\nspikes', rotation=0, ha='right', va='center')
+    ax.text(1.005, 0.5, f'{len(ts)} spikes', transform=ax.transAxes, va='center',
+            fontsize=fs.FONT - 2, color=C['muted'])
+    ax.spines['left'].set_visible(False)
     ax.set_xlim(t0, t1)
     ax.set_xlabel(f'time in recording {Path(str(d["recording"])).stem} (s)')
     for a in axes[:-1]:
@@ -377,7 +406,7 @@ def panel_activity(fig, spec, d):
         a.spines['bottom'].set_visible(False)
     # each layer's rows get a bracket on the left, so where a layer starts
     # and ends is visible without reading the rasters
-    for a in axes[1:-1]:
+    for a in axes[1:2 + len(spikes)]:
         a.spines['left'].set_color(C['text'])
         a.spines['left'].set_linewidth(1.0)
         a.spines['left'].set_position(('outward', 3))

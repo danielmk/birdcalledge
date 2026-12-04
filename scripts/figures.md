@@ -10,11 +10,15 @@ The operating threshold in every figure is `figstyle.THRESHOLD = 1.0`. The netwo
 
 | Panel | Shows | Reads |
 |---|---|---|
-| a | Pipeline, drawn with the first found call of panel c (410.6–411.6 s): its spectrogram → AFE (16 channels, divisive normalisation) → its input spikes → 192 LIF → 64 → 64 → 64 → readout, 5 ms steps → its readout potential against 1.0, merged alarm shaded → alarm | the same activity file as c (input spikes, readout, alarm runs) and the recording's audio for that second |
+| a | Pipeline, drawn with the first found call of panel c (410.6–411.6 s): its spectrogram → AFE (16 channels, divisive normalisation) → its input spikes → 192 LIF → 64 → 64 → 64 → readout, 5 ms steps → its readout potential against 1.0, merged alarm shaded, and the readout's spikes → alarm | the same activity file as c (input spikes, readout, alarm runs) and the recording's audio for that second |
 | b | Training schematic: BirdNET ≥ 0.8 candidates on OKEON clips, each checked by hand for a correctly aligned call; negatives; site folds; four clips stitched into one 10 s sequence. The quantisation ramp is left to figure 2 and the text | nothing (drawn); counts from `birdcalledge/folds.py` and the v15 log |
-| c | 40 s of YACHOOP_20180606 (410–450 s): spectrogram with hand-marked calls found/missed, AFE input rate, spikes of all four hidden layers (each bracketed on the left), readout vs 1.0 | `data/figures/source/activity_<v15>_YACHOOP_20180606_060000_410.npz` |
+| c | 40 s of YACHOOP_20180606 (410–450 s): spectrogram with hand-marked calls found/missed, AFE input rate, spikes of all four hidden layers (each bracketed on the left), readout potential vs 1.0, readout spikes | `data/figures/source/activity_<v15>_YACHOOP_20180606_060000_410.npz` |
 
-Panels a and c are the only panels whose data came from running a network, and both read the same saved run. `--compute-activity` runs v15 once and writes the source file; normal runs only read it. That run reproduced the saved trace exactly (max difference 0). The window is picked from the saved trace with `plot_spiking_example.pick_window`. Its rule is the 40 s with the most calls, at least two found and two missed.
+Panels a and c are the only panels whose data came from running a network, and both read the same saved run. `--compute-activity` runs v15 once and writes the source file; normal runs only read it. That run reproduced the saved trace exactly (max difference 0). It also runs v15 a second time with a spiking readout (`output='spikes'`, `threshold_out=1.0`), which fires at the threshold and resets, as on the chip. In this window all 192 readout spikes fall inside the six alarm stretches, in bursts of 25–45, with none elsewhere. The input row of c is the input spike rate (50 ms window, channel median subtracted), not individual spikes; the LIF rows and the input in a are individual spikes. The window is picked from the saved trace with `plot_spiking_example.pick_window`. Its rule is the 40 s with the most calls, at least two found and two missed.
+
+## Table 1: site folds (`table_1_folds.py`)
+
+One row per site, grouped by role (train folds 0, 1, 3, then tune 4, then test 2), with a total per fold and for all training folds. Columns: kingfisher clips, species negatives and context negatives (2.5 s clips), and for test sites the annotated recordings, hours and calls. Writes `data/figures/table_1_folds.{csv,md,tex}`. Reads `data/dataset_folds.h5`, `annotated_v15.csv` and `birdcalledge/folds.py`. The training totals (3447, 2184 and 1833) match v15's log. The test fold's clips are not used by the network.
 
 ## Figure 2: learning curves (`fig_2_training.py`)
 
