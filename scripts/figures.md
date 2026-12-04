@@ -32,6 +32,8 @@ Panel c is the only panel whose data came from running a network. `--compute-act
 | c | Per site at 1.0: share of calls found and false alarms per hour, with recordings as dots | `annotated_v15.csv` |
 | d–f | BirdNET 3.0 vs v15 on the same 3 s windows (1 s hop): all calls, audible ≥ 21 dB, bouts; v15 at 5 ms dashed; 10/h line; open circles mark BirdNET 0.8 and v15 1.0 | `compare_birdnet3.0_hop1_vs_<v15>.csv` (`--hop 3` for the hop-3 table) |
 
+The 1 s hop is the decided choice: it is how BirdNET was run and gives BirdNET its strongest result. BirdNET's default 3 s hop belongs in one sentence of the methods or a supplementary panel (`--hop 3` draws `fig_3_validation_hop3.*`). At 0.8, the 3 s hop finds 28 % of calls at 0.7 false alarms/h, against 40 % at 2.5/h with the 1 s hop. At ≤ 10 false alarms/h, BirdNET's best is 65 % against 69 %, and v15's is 20 % with either hop.
+
 The hand quality rating is used only to check that each positive clip holds a correctly aligned call (rating 0 is dropped, 1–3 kept). It does not restrict training or testing by loudness, so no figure shows it; loudness is the measured SNR. 3 annotated calls have no SNR and are left out of 3b.
 
 The per-call SNR file has "v14" in its name, but the SNR it holds belongs to the calls, not to the model. Only its `snr_ds` column is used.
@@ -51,6 +53,5 @@ There is no chip data yet, so every panel is a labelled placeholder that names t
 
 ## Open choices
 
-1. **BirdNET window hop.** Panels 3d–f use the 1 s hop, which is how BirdNET was run. `--hop 3` draws BirdNET's default instead (`fig_3_validation_hop3.*`).
-2. **Figure split.** Figure 3 holds both validation (a–c) and the BirdNET comparison (d–f). They could be split into two figures, which would make deployment figure 5.
-3. **Example window (1c).** The automatic pick lands on YACHOOP, the best site at 59 % found. It shows 6 found, 3 missed and 0 false alarms. A second example from KEMINFR, the failure site, would be more representative. `--start` picks another window in the same recording; another recording needs a `FILE` change.
+1. **Figure split.** Figure 3 holds both validation (a–c) and the BirdNET comparison (d–f). They could be split into two figures, which would make deployment figure 5.
+2. **Example window (1c).** The automatic pick lands on YACHOOP, the best site at 59 % found. It shows 6 found, 3 missed and 0 false alarms. A second example from KEMINFR, the failure site, would be more representative. `--start` picks another window in the same recording; another recording needs a `FILE` change.
