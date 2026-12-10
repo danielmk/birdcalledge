@@ -326,6 +326,9 @@ def train(cfg: TrainingConfig):
               flush=True)
 
     net = cfg.net_fn(output='vmem')
+    # a shape the chip cannot run is not worth a day of GPU time
+    from birdcalledge import nets
+    nets.check_xylo_a3(net)
 
     if cfg.checkpoint_path is not None:
         ckpt = torch.load(_CHECKPOINTS_DIR / cfg.checkpoint_path, map_location=device)

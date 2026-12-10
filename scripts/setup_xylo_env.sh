@@ -123,8 +123,12 @@ if str(getattr(samna, '__version__', '')).endswith('stub'):
     sys.exit("samna is a stub build: the dev kit cannot be used")
 
 ckpt = xd.ckpt_dir / xd.CHECKPOINT
-if ckpt.exists():
-    dep = xd.deployment(xd.CHECKPOINT)
+try:
+    dep = xd.deployment(xd.CHECKPOINT) if ckpt.exists() else None
+except ValueError as err:          # the network, not the environment
+    print(f"{xd.CHECKPOINT}: {err}")
+    dep, ckpt = None, None
+if dep is not None:
     got = (dep.meta['threshold_out_int'], dep.settle_steps)
     want = (665, 2560)            # what the Windows environment gives for v15
     print(f"{xd.CHECKPOINT}: readout threshold {got[0]} on the chip, "
@@ -132,7 +136,7 @@ if ckpt.exists():
           f"-- DIFFERS from Windows {want}")
     if got != want:
         sys.exit(1)
-else:
+elif ckpt is not None:
     print(f"(no {ckpt}; copy it there to check the quantization)")
 
 try:
