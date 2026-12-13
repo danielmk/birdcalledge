@@ -14,7 +14,7 @@ it into one alarm and stretches the tolerance around each call by up to 3 s. A
 fake BirdNET built from the network's own window peaks beat the network at its
 native resolution by 2x at matched false-alarm rates -- a difference of
 bookkeeping, not of detection. On shared windows that fake reproduces the
-network exactly. The network at its native resolution ('v15 native') is still
+network exactly. The network at its native resolution ('<name> native') is still
 reported; it is the field number for what the device would log.
 
 The rule (both detectors):
@@ -53,6 +53,7 @@ the network's saved traces (evaluate_annotated.py), and the per-call SNR table.
 
 import argparse
 import json
+import re
 import sys
 import warnings
 from pathlib import Path
@@ -175,7 +176,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--birdnet', type=Path, default=out_dir / 'birdnet_3.0_annotated.npz')
-    p.add_argument('--checkpoint', default='synnetqatv15_stitch4_epoch_2500.pt')
+    p.add_argument('--checkpoint', default='synnetqatv16_stitch4_epoch_2500.pt')
+    p.add_argument('--name', help='the network\'s label; default the vNN in the checkpoint name')
     p.add_argument('--hop', type=float, default=1.0,
                    help='BirdNET window hop to use: 1 (as run) or 3 (its default)')
     p.add_argument('--early', type=float, default=0.25)
@@ -190,6 +192,10 @@ def main():
     p.add_argument('--out-dir', type=Path, default=out_dir, help='where the table and plot go')
     p.add_argument('--plot', action='store_true')
     args = p.parse_args()
+    if args.name is None:
+        m = re.search(r'v\d+', Path(args.checkpoint).stem)
+        args.name = m.group(0) if m else Path(args.checkpoint).stem
+    name, native = args.name, f'{args.name} native'
 
     bn = np.load(args.birdnet)
     meta = json.loads(str(bn['meta']))
@@ -226,10 +232,10 @@ def main():
     c_bn, f_bn = sweep('BirdNET', lambda r, th: birdnet_stretches(r['starts'], r['scores'],
                                                                   th, segment),
                        bn_th, recs, args)
-    c_net, f_net = sweep('v15', lambda r, th: birdnet_stretches(r['starts'], r['peaks'],
+    c_net, f_net = sweep(name, lambda r, th: birdnet_stretches(r['starts'], r['peaks'],
                                                                 th, segment),
                          net_th, recs, args)
-    c_fine, _ = sweep('v15 native', lambda r, th: net_stretches(r['trace'], dt, th),
+    c_fine, _ = sweep(native, lambda r, th: net_stretches(r['trace'], dt, th),
                       net_th, recs, args)
     curves = pd.concat([c_bn, c_net, c_fine], ignore_index=True)
     tag = args.tag or f"birdnet{meta['model']}_hop{args.hop:g}_vs_{Path(args.checkpoint).stem}"
@@ -239,7 +245,7 @@ def main():
     pd.set_option('display.width', 170)
     show = curves[(curves['stratum'] == 'all') &
                   (((curves.detector == 'BirdNET') & curves.threshold.isin([0.1, 0.2, 0.3, 0.5, 0.7, 0.8, 0.9])) |
-                   (curves.detector.str.startswith('v15') & curves.threshold.isin([0.8, 0.9, 1.0, 1.1, 1.2, 1.4])))]
+                   (curves.detector.str.startswith(name) & curves.threshold.isin([0.8, 0.9, 1.0, 1.1, 1.2, 1.4])))]
     print("\nselected thresholds, all recordings:")
     print(show[['detector', 'threshold', 'recall', 'recall_audible', 'recall_bouts',
                 'false_alarms_per_h', 'alarms_per_h']].round(3).to_string(index=False))
@@ -249,7 +255,7 @@ def main():
     for stratum in ('all', 'flagged', 'not flagged'):
         for rate in (5, 10, 20, 40, 80):
             row = {'stratum': stratum, 'fa_per_h<=': rate}
-            for det in ('BirdNET', 'v15', 'v15 native'):
+            for det in ('BirdNET', name, native):
                 cv = curves[(curves.detector == det) & (curves.stratum == stratum)]
                 for col, short in (('recall', 'calls'), ('recall_audible', 'audible'),
                                    ('recall_bouts', 'bouts')):
@@ -266,15 +272,15 @@ def main():
             continue
         b, n = f_bn[tb], f_net[tn]
         aud = snr_all >= args.audible
-        print(f"  <= {rate}/h (BirdNET {tb:.2f}, v15 {tn:.2f}): both {np.sum(b & n)}, "
-              f"BirdNET only {np.sum(b & ~n)}, v15 only {np.sum(~b & n)}, "
+        print(f"  <= {rate}/h (BirdNET {tb:.2f}, {name} {tn:.2f}): both {np.sum(b & n)}, "
+              f"BirdNET only {np.sum(b & ~n)}, {name} only {np.sum(~b & n)}, "
               f"neither {np.sum(~b & ~n)}  |  audible: both {np.sum(b & n & aud)}, "
-              f"BirdNET only {np.sum(b & ~n & aud)}, v15 only {np.sum(~b & n & aud)}, "
+              f"BirdNET only {np.sum(b & ~n & aud)}, {name} only {np.sum(~b & n & aud)}, "
               f"neither {np.sum(~b & ~n & aud)}")
 
     from types import SimpleNamespace
     onset = SimpleNamespace(merge=args.merge, early=args.early, late=args.late)
-    print("\nv15 under evaluate_annotated.py's onset rule, for reference:")
+    print(f"\n{name} under evaluate_annotated.py's onset rule, for reference:")
     for th in (0.9, 1.0, 1.1, 1.2):
         s = [ev.score(a, r['trace'], dt, th, onset) for a, r in zip(anns, recs)]
         hours = sum(r['hours'] for r in recs)
@@ -291,9 +297,10 @@ def plot(curves, path, args):
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
 
-    colours = {'BirdNET': '#1b6ca8', 'v15': '#d95f02', 'v15 native': '#d95f02'}
-    styles = {'BirdNET': '-', 'v15': '-', 'v15 native': ':'}
-    marks = {'BirdNET': (0.5, 0.8), 'v15': (1.0,), 'v15 native': (1.0,)}
+    name, native = args.name, f'{args.name} native'
+    colours = {'BirdNET': '#1b6ca8', name: '#d95f02', native: '#d95f02'}
+    styles = {'BirdNET': '-', name: '-', native: ':'}
+    marks = {'BirdNET': (0.5, 0.8), name: (1.0,), native: (1.0,)}
     fig, axes = plt.subplots(1, 3, figsize=(15, 4.6), sharey=True)
     for ax, (col, title) in zip(axes, [('recall', 'all calls'),
                                        ('recall_audible', f'audible calls (>= {args.audible:g} dB)'),
@@ -301,7 +308,7 @@ def plot(curves, path, args):
         for det, c in colours.items():
             cv = curves[(curves.detector == det) & (curves.stratum == 'all')].sort_values('threshold')
             ax.plot(cv['false_alarms_per_h'], cv[col], color=c, lw=1.8, ls=styles[det],
-                    label=det if det != 'v15 native' else 'v15, 5 ms resolution')
+                    label=det if det != native else f'{name}, 5 ms resolution')
             for th in marks[det]:
                 pt = cv[np.isclose(cv.threshold, th)]
                 ax.plot(pt['false_alarms_per_h'], pt[col], 'o', color=c, ms=6)

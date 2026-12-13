@@ -39,7 +39,7 @@ data_dir = Path(__file__).parent.parent / 'data'
 ckpt_dir = data_dir / 'checkpoints'
 out_dir = data_dir / 'xylo'
 
-CHECKPOINT = 'synnetqatv15_stitch4_epoch_2500.pt'
+CHECKPOINT = 'synnetqatv16_stitch4_epoch_2500.pt'
 NEVER = 2 ** 15 - 1          # a readout threshold the potential cannot reach
 
 

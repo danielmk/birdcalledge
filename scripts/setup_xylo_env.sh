@@ -17,7 +17,7 @@
 #                 (default: rockpool next to this repository)
 #   -f            remove an existing environment of that name first
 #
-# It ends with checks: imports, a real (not stub) samna, v15 quantizing to the
+# It ends with checks: imports, a real (not stub) samna, v16 quantizing to the
 # same chip configuration as on Windows (if data/checkpoints has it), and
 # whether a dev kit is visible over USB.
 set -euo pipefail
@@ -130,7 +130,7 @@ except ValueError as err:          # the network, not the environment
     dep, ckpt = None, None
 if dep is not None:
     got = (dep.meta['threshold_out_int'], dep.settle_steps)
-    want = (665, 2560)            # what the Windows environment gives for v15
+    want = (668, 2560)            # what the Windows environment gives for v16
     print(f"{xd.CHECKPOINT}: readout threshold {got[0]} on the chip, "
           f"{got[1]} settle steps", "-- matches Windows" if got == want else
           f"-- DIFFERS from Windows {want}")
