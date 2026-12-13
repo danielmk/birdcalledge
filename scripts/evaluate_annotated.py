@@ -47,12 +47,12 @@ Several checkpoints, each at its tune-fold threshold as well as at 1.0:
 
     python scripts/evaluate_annotated.py \\
         --checkpoint synnetqatv14_wide4_epoch_2500.pt \\
-        --checkpoint synnetqatv15_stitch4_epoch_2500.pt --tune-threshold
+        --checkpoint synnetqatv16_stitch4_epoch_2500.pt --tune-threshold
 
 A trace file written elsewhere -- the chip's readout from xylo_accelerated.py,
 say -- scored the same way, next to the simulation:
 
-    python scripts/evaluate_annotated.py         --checkpoint synnetqatv15_stitch4_epoch_2500.pt --from-traces         --traces data/xylo/accelerated_chip_synnetqatv15_stitch4_epoch_2500/annotated_trace.npz
+    python scripts/evaluate_annotated.py         --checkpoint synnetqatv16_stitch4_epoch_2500.pt --from-traces         --traces data/xylo/accelerated_chip_synnetqatv15_stitch4_epoch_2500/annotated_trace.npz
 """
 
 import argparse

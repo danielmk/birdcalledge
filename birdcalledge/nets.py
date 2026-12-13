@@ -252,6 +252,83 @@ def synnetqatv12_control(output, threshold_out=1.0, learning_window=2.0):
                     threshold_out, learning_window)
 
 
+def synnetqatv16_in128(output, threshold_out=1.0, learning_window=2.0):
+    """v12_wide4 with the first layer cut to the 128 neurons the chip can feed.
+
+    XyloAudio 3 has input weights for only 128 hidden neurons (16 x 128,
+    XYLO_A3['input_expansion']); wide4's 192 does not fit, and rockpool maps it
+    anyway, warning and dropping the inputs to neurons 128-191. Everything else
+    is wide4's -- depth, time constants, everything downstream -- so v16 against
+    v15 isolates the 64 first-layer neurons. 16384 hidden synapses.
+    """
+    return _bakeoff([128, 64, 64, 64], [2, 4, 6, 8], output, threshold_out,
+                    learning_window)
+
+
+# --------------------------------------------------------------------------
+# what fits on the chip
+# --------------------------------------------------------------------------
+
+#: XyloAudio 3 (SYNS65302) SNN core limits. Sources: the dev kit manual
+#: (Oct 2024) section 1.1/2.2, and the RAM map in rockpool's syns65302/ram.py,
+#: whose bank sizes give the same numbers (IWTRAM 2048 = 16 x 128,
+#: HWTRAM 31744 = 992 x 32, OWTRAM 4096 = 128 x 32). Xylo Audio 2 differs --
+#: its input layer may fan out to any hidden neuron -- so its tutorials and
+#: architectures do not carry over.
+XYLO_A3 = {
+    'input_channels': 16,
+    'input_expansion': 128,     # hidden neurons that can receive input weights
+    'hidden': 992,
+    'hidden_synapses': 31744,   # weight RAM for hidden -> hidden (mean fan-in 32)
+    'output_expansion': 128,    # hidden neurons the readout can read from (the last ids)
+    'outputs': 32,
+    'fan_out': 1024,            # per hidden neuron
+}
+
+
+def xylo_a3_violations(net):
+    """What in a SynNet-shaped network does not fit XyloAudio 3; empty if it fits.
+
+    Reads the layer sizes off the network's linear layers. Hidden synapses are
+    counted dense, the worst case: a weight that quantizes to zero frees its
+    slot, but training does not promise any will.
+    """
+    linears = [m for name, m in net.seq.named_children() if name.endswith('_linear')]
+    shapes = [tuple(m.shape) for m in linears]
+    n_in, first = shapes[0]
+    last, n_out = shapes[-1]
+    hidden = sum(s[1] for s in shapes[:-1])
+    synapses = sum(a * b for a, b in shapes[1:-1])
+    lim = XYLO_A3
+    out = []
+    if n_in > lim['input_channels']:
+        out.append(f"{n_in} input channels, the chip has {lim['input_channels']}")
+    if first > lim['input_expansion']:
+        out.append(f"first hidden layer {first} wide, but input weights reach only "
+                   f"{lim['input_expansion']} neurons")
+    if last > lim['output_expansion']:
+        out.append(f"readout from {last} neurons, the chip reads from at most "
+                   f"{lim['output_expansion']}")
+    if hidden > lim['hidden']:
+        out.append(f"{hidden} hidden neurons, the chip has {lim['hidden']}")
+    if synapses > lim['hidden_synapses']:
+        out.append(f"{synapses} hidden synapses, the chip holds {lim['hidden_synapses']}")
+    if n_out > lim['outputs']:
+        out.append(f"{n_out} outputs, the chip has {lim['outputs']}")
+    for a, b in shapes[1:-1]:
+        if b > lim['fan_out']:
+            out.append(f"a layer of {b} exceeds the fan-out of {lim['fan_out']}")
+
+    return out
+
+
+def check_xylo_a3(net):
+    """Raise if the network cannot run on XyloAudio 3."""
+    problems = xylo_a3_violations(net)
+    if problems:
+        raise ValueError("does not fit XyloAudio 3: " + "; ".join(problems))
+
+
 # --------------------------------------------------------------------------
 # restoring trained networks, and proving they came back the same
 # --------------------------------------------------------------------------

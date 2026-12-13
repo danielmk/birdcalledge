@@ -39,7 +39,7 @@ data_dir = Path(__file__).parent.parent / 'data'
 ckpt_dir = data_dir / 'checkpoints'
 out_dir = data_dir / 'xylo'
 
-CHECKPOINT = 'synnetqatv15_stitch4_epoch_2500.pt'
+CHECKPOINT = 'synnetqatv16_stitch4_epoch_2500.pt'
 NEVER = 2 ** 15 - 1          # a readout threshold the potential cannot reach
 
 
@@ -62,12 +62,17 @@ class Deployment:
         """The samna configuration. reset=False raises the readout threshold out
         of reach, so the readout integrates without ever resetting -- the
         simulation's 'vmem' readout, and what the field evaluation scores."""
+        import warnings
         from rockpool.devices.xylo.syns65302 import config_from_specification
 
         spec = dict(self.spec)
         if not reset:
             spec['threshold_out'] = np.full_like(np.asarray(spec['threshold_out']), NEVER)
-        config, ok, msg = config_from_specification(**spec)
+        with warnings.catch_warnings():
+            # rockpool truncates to the first/last 128 neurons with only a
+            # warning; a network that loses connections is not the trained one
+            warnings.filterwarnings('error', message='More than 128')
+            config, ok, msg = config_from_specification(**spec)
         if not ok:
             raise ValueError(f"invalid XyloAudio 3 configuration: {msg}")
 
@@ -82,11 +87,13 @@ def deployment(checkpoint=CHECKPOINT, threshold=1.0, method='global_quantize'):
     net = birdcalledge.nets.load_trained(ckpt_dir / checkpoint, output='spikes',
                                          threshold_out=threshold)
     net.eval()
+    birdcalledge.nets.check_xylo_a3(net)
     spec = mapper(net.as_graph(), weight_dtype='float', threshold_dtype='float',
                   dash_dtype='float')
     quant = getattr(q, method)(**spec)
     spec.update(quant)
 
+    check_spec(spec)
     scale_out = float(np.asarray(quant['threshold_out']).ravel()[0]) / threshold
     if np.abs(np.asarray(spec['bias_out'])).max() > 0:
         # global_quantize scales bias_out by the hidden factor, not the readout one
@@ -107,6 +114,30 @@ def deployment(checkpoint=CHECKPOINT, threshold=1.0, method='global_quantize'):
     }
 
     return Deployment(checkpoint, threshold, net, spec, scale_out, settle, meta)
+
+
+def check_spec(spec):
+    """The mapped weights against the chip's memory, as a second line behind
+    nets.check_xylo_a3: this counts what the mapper actually produced."""
+    lim = birdcalledge.nets.XYLO_A3
+    w_in = np.asarray(spec['weights_in'])
+    w_rec = np.asarray(spec['weights_rec'])
+    w_out = np.asarray(spec['weights_out'])
+    fed = np.nonzero(np.abs(w_in).reshape(w_in.shape[0], w_in.shape[1], -1).sum((0, 2)))[0]
+    problems = []
+    if len(fed) and fed.max() >= lim['input_expansion']:
+        problems.append(f"input weights reach hidden neuron {fed.max()}, the chip "
+                        f"feeds only 0-{lim['input_expansion'] - 1}")
+    if w_out.shape[0] > lim['output_expansion']:
+        problems.append(f"readout from {w_out.shape[0]} neurons, at most "
+                        f"{lim['output_expansion']}")
+    if w_rec.shape[0] > lim['hidden']:
+        problems.append(f"{w_rec.shape[0]} hidden neurons, the chip has {lim['hidden']}")
+    n_syn = int(np.count_nonzero(w_rec))
+    if n_syn > lim['hidden_synapses']:
+        problems.append(f"{n_syn} hidden synapses, the chip holds {lim['hidden_synapses']}")
+    if problems:
+        raise ValueError("does not fit XyloAudio 3: " + "; ".join(problems))
 
 
 def find_board():
