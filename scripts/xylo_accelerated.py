@@ -232,11 +232,17 @@ def main():
     backend = BACKENDS[args.backend](dep, args)
     chunk = int(round(args.chunk / dt))
     for i, a in enumerate(anns):
-        if a.filename in traces:
-            continue
         raster = field_continuous.encode(a.filename, a.duration, dt)
         if args.seconds:
             raster = raster[:int(round(args.seconds / dt))]
+        if a.filename in traces:
+            if len(traces[a.filename]) == len(raster):
+                continue
+            # a shorter test run (--seconds) of this recording: run it again
+            print(f"{a.filename}: saved trace has {len(traces[a.filename])} steps, "
+                  f"this run wants {len(raster)}; running it again", flush=True)
+            del traces[a.filename]
+            log = [r for r in log if r['file'] != a.filename]
         if raster.max() > 15:
             raise ValueError(f"{a.filename}: {raster.max():.0f} events in one bin, the chip takes 15")
 
