@@ -71,9 +71,10 @@ class Sim:
     def __init__(self, dep, args):
         from rockpool.devices.xylo.syns65302 import XyloSim
 
-        spec = dict(dep.spec, threshold_out=np.full_like(np.asarray(dep.spec['threshold_out']),
-                                                         xd.NEVER))
-        self.xs = XyloSim.from_specification(**spec, dt=dep.dt, output_mode='Vmem')
+        # the mapper's specification already carries dt
+        spec = dict(dep.spec, dt=dep.dt,
+                    threshold_out=np.full_like(np.asarray(dep.spec['threshold_out']), xd.NEVER))
+        self.xs = XyloSim.from_specification(**spec, output_mode='Vmem')
 
     def __call__(self, x, record_power=False):
         out, _, _ = self.xs(x.astype(int), record=False)
