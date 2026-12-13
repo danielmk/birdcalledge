@@ -8,7 +8,7 @@ drawing program and the journal's font check passes.
 
 Colours are fixed per entity and never change between figures:
 
-  v15 (final model)      blue    #257de0
+  v16 (final model)      blue    #257de0
   BirdNET                orange  #f47230
 
 and per outcome, where a figure shows what happened to a call:
@@ -38,16 +38,20 @@ OUT = DATA / 'figures'
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-#: the final model
-V15 = 'synnetqatv15_stitch4_epoch_2500.pt'
+#: the final model: v16, the 128-wide first layer that fits XyloAudio 3
+RUN = 'synnetqatv16_stitch4'
+NET = f'{RUN}_epoch_2500.pt'
+NAME = 'v16'
+#: its field evaluation (evaluate_annotated.py)
+ANNOTATED = EVAL / f'annotated_{Path(NET).stem}.csv'
 
 #: the operating threshold: the readout threshold the network was trained and
 #: quantised at, which is what the chip runs (an output spike is an alarm)
 THRESHOLD = 1.0
 
 #: the tune-fold stream threshold with the best balanced accuracy at epoch 2500
-#: of v15 (run history); shown for reference where thresholds are swept
-TUNE_THRESHOLD = 1.058
+#: of v16 (run history); shown for reference where thresholds are swept
+TUNE_THRESHOLD = 1.119
 
 #: the matching rule of evaluate_annotated.py: an alarm finds a call when it
 #: starts between EARLY s before the call and LATE s after it ends; alarms
@@ -58,7 +62,7 @@ EARLY, LATE, MERGE = 0.25, 1.0, 0.5
 AUDIBLE_DB = 21.0
 
 C = {
-    'v15': '#257de0',
+    'net': '#257de0',
     'birdnet': '#f47230',
     'found': '#008a17',
     'missed': '#ec4647',

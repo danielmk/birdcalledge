@@ -20,7 +20,7 @@ evaluated only on the annotated recordings.
 
 Reads:
   data/dataset_folds.h5            clips per split (fold, samples.filename, samples.species)
-  data/evaluation/annotated_v15.csv  annotated recordings per site (one threshold's rows)
+  data/evaluation/annotated_<v16>.csv  annotated recordings per site (one threshold's rows)
   birdcalledge/folds.py            the folds and their roles
 
 Writes data/figures/table_1_folds.{csv,md,tex}.
@@ -64,8 +64,8 @@ def clips():
 
 
 def annotated():
-    d = pd.read_csv(fs.EVAL / 'annotated_v15.csv')
-    d = d[(d.checkpoint == fs.V15) & np.isclose(d.threshold, fs.THRESHOLD)]
+    d = pd.read_csv(fs.ANNOTATED)
+    d = d[(d.checkpoint == fs.NET) & np.isclose(d.threshold, fs.THRESHOLD)]
     return d.groupby('site').agg(recordings=('filename', 'nunique'),
                                  hours=('examined_s', lambda s: s.sum() / 3600),
                                  calls=('calls', 'sum'))

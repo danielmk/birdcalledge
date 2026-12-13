@@ -4,7 +4,7 @@ Figure 1. The detector and how it was trained.
 
   a  the pipeline as it runs on the XyloAudio 3, shown with the first found
      call of panel c: its audio -> analogue front end (16 band-pass channels,
-     divisive normalisation) -> its input spikes -> SynNetQAT (192 LIF,
+     divisive normalisation) -> its input spikes -> SynNetQAT (128 LIF,
      3 x 64 LIF, 1 readout; 5 ms steps) -> its readout potential against the
      threshold, and the readout's spikes -> alarm
   b  training data and procedure: BirdNET >= 0.8 candidates on OKEON
@@ -23,12 +23,12 @@ Panel c needs the network's activity, which is the one thing here that comes
 from running the network. It is computed once and saved; the figure reads the
 saved file:
 
-    python scripts/fig_1_architecture.py --compute-activity   # once, runs v15
+    python scripts/fig_1_architecture.py --compute-activity   # once, runs v16
     python scripts/fig_1_architecture.py
 
 Reads:
-  data/figures/source/activity_<v15>_<recording>_<start>.npz  (--compute-activity)
-  data/evaluation/annotated_<v15>_trace.npz   to pick the window
+  data/figures/source/activity_<v16>_<recording>_<start>.npz  (--compute-activity)
+  data/evaluation/annotated_<v16>_trace.npz   to pick the window
   data/annotations/, data/audio_cache/ (the AFE raster), the recording's audio
 """
 
@@ -50,7 +50,7 @@ SOURCE = fs.OUT / 'source'
 
 
 def activity_path(start):
-    return SOURCE / f'activity_{Path(fs.V15).stem}_{Path(FILE).stem}_{int(start)}.npz'
+    return SOURCE / f'activity_{Path(fs.NET).stem}_{Path(FILE).stem}_{int(start)}.npz'
 
 
 def pick_start():
@@ -61,13 +61,13 @@ def pick_start():
     from birdcalledge import annotation
 
     ann = next(a for a in annotation.load_all(fs.DATA / 'annotations') if a.filename == FILE)
-    tr = np.load(fs.EVAL / f'annotated_{Path(fs.V15).stem}_trace.npz')
+    tr = np.load(fs.EVAL / f'annotated_{Path(fs.NET).stem}_trace.npz')
     rule = SimpleNamespace(merge=fs.MERGE, early=fs.EARLY, late=fs.LATE)
     return float(pse.pick_window(ann, tr[FILE], float(tr['dt']), fs.THRESHOLD, LENGTH, rule))
 
 
 def compute_activity(start):
-    """Run v15 from rest to the end of the window and save what panel c shows."""
+    """Run v16 from rest to the end of the window and save what panel c shows."""
     import soundfile as sf
     import torch
     from scipy.signal import spectrogram
@@ -78,7 +78,7 @@ def compute_activity(start):
     from birdcalledge import annotation
 
     ann = next(a for a in annotation.load_all(fs.DATA / 'annotations') if a.filename == FILE)
-    net = birdcalledge.nets.load_trained(ev.ckpt_dir / fs.V15, output='vmem')
+    net = birdcalledge.nets.load_trained(ev.ckpt_dir / fs.NET, output='vmem')
     dt = net.dt
     raster = field_continuous.encode(ann.filename, ann.duration, dt)
     t0, t1 = start, start + LENGTH
@@ -91,7 +91,7 @@ def compute_activity(start):
 
     # the readout as the chip runs it: a spiking neuron with threshold 1.0
     # that resets when it fires (the hidden layers are identical either way)
-    snet = birdcalledge.nets.load_trained(ev.ckpt_dir / fs.V15, output='spikes',
+    snet = birdcalledge.nets.load_trained(ev.ckpt_dir / fs.NET, output='spikes',
                                           threshold_out=fs.THRESHOLD)
     snet.reset_state()
     with torch.no_grad():
@@ -101,7 +101,7 @@ def compute_activity(start):
     print(f'readout spikes in the window: {int(out_spikes.sum())}')
 
     # the saved trace and this run should agree; say so if they do not
-    saved = np.load(fs.EVAL / f'annotated_{Path(fs.V15).stem}_trace.npz')[FILE][:n1]
+    saved = np.load(fs.EVAL / f'annotated_{Path(fs.NET).stem}_trace.npz')[FILE][:n1]
     print(f'max |readout - saved trace| over 0-{t1:.0f} s: {np.abs(full - saved).max():.2e}')
 
     rule = SimpleNamespace(merge=fs.MERGE, early=fs.EARLY, late=fs.LATE)
@@ -118,7 +118,7 @@ def compute_activity(start):
     SOURCE.mkdir(parents=True, exist_ok=True)
     out = activity_path(start)
     np.savez_compressed(
-        out, recording=FILE, checkpoint=fs.V15, threshold=fs.THRESHOLD, t0=t0, t1=t1, dt=dt,
+        out, recording=FILE, checkpoint=fs.NET, threshold=fs.THRESHOLD, t0=t0, t1=t1, dt=dt,
         readout=full[i0:], readout_spikes=out_spikes, readout_spiking=spiking_vmem,
         input=raster[i0:n1].astype(np.int8),
         layers=np.array(layers), **{f'spikes_{k}': rec[k]['spikes'][0, i0:].numpy().astype(np.int8)
@@ -261,13 +261,13 @@ def panel_pipeline(ax, ex):
     arrow(ax, 0.385, mid, 0.42, mid)
 
     # 3. SynNetQAT as columns of neurons, height ~ log(size)
-    sizes = [192, 64, 64, 64, 1]
+    sizes = [128, 64, 64, 64, 1]
     names = ['LIF', 'LIF', 'LIF', 'LIF', 'readout']
     xs = np.linspace(0.44, 0.64, len(sizes))
     from matplotlib.patches import FancyBboxPatch
     for i, (x, n, name) in enumerate(zip(xs, sizes, names)):
-        hh = 0.1 + 0.4 * np.log(n + 1) / np.log(193)
-        fc = C['v15'] if i < 4 else C['text']
+        hh = 0.1 + 0.4 * np.log(n + 1) / np.log(sizes[0] + 1)
+        fc = C['net'] if i < 4 else C['text']
         ax.add_patch(FancyBboxPatch((x - 0.012, mid - hh / 2), 0.024, hh,
                                     boxstyle='round,pad=0,rounding_size=0.008', fc=fc,
                                     ec='none'))
@@ -317,7 +317,7 @@ def panel_training(ax):
     # 2. folds by site
     ax.text(0.225, top, 'split by site (five folds of four)', fontsize=fs.FONT - 1,
             color=C['muted'], va='top')
-    rows = [('train', 'folds 0, 1, 3 · 12 sites', 0.62, C['v15']),
+    rows = [('train', 'folds 0, 1, 3 · 12 sites', 0.62, C['net']),
             ('tune', 'fold 4 · 4 sites · held-out curves', 0.34, C['muted']),
             ('test', 'fold 2 · 4 sites · 24 annotated\nrecordings, 2.80 h, 712 calls',
              0.02, C['text'])]
@@ -332,8 +332,8 @@ def panel_training(ax):
             va='top')
     w, y = 0.07, 0.42
     for i in range(4):
-        rect(ax, 0.55 + i * w, y, w - 0.005, 0.26, fc=C['v15'] if i % 2 == 0 else 'white',
-             ec=C['v15'], lw=0.8)
+        rect(ax, 0.55 + i * w, y, w - 0.005, 0.26, fc=C['net'] if i % 2 == 0 else 'white',
+             ec=C['net'], lw=0.8)
         ax.text(0.55 + (i + 0.5) * w, y - 0.03, '2.5 s', ha='center', va='top',
                 fontsize=fs.FONT - 2, color=C['muted'])
     ax.text(0.55, y + 0.33, 'filled: kingfisher clip   open: negative', fontsize=fs.FONT - 2,
@@ -392,7 +392,7 @@ def panel_activity(fig, spec, d):
     for ax, (key, s) in zip(axes[2:-1], spikes.items()):
         order = np.argsort(s[call_mask].mean(0) - s[~call_mask].mean(0))
         ti, ni = np.nonzero(s[:, order])
-        ax.scatter(t[ti], ni, s=0.25, c=C['v15'], marker='|', linewidths=0.3, rasterized=True)
+        ax.scatter(t[ti], ni, s=0.25, c=C['net'], marker='|', linewidths=0.3, rasterized=True)
         ax.set_ylim(-0.5, s.shape[1] - 0.5)
         ax.set_yticks([])
         ax.set_ylabel(f'LIF\n{s.shape[1]}', rotation=0, ha='right', va='center')
@@ -447,7 +447,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--compute-activity', action='store_true',
-                   help='run v15 once over the example window and save its activity')
+                   help='run v16 once over the example window and save its activity')
     p.add_argument('--start', type=float, help='window start in s (default: picked)')
     args = p.parse_args()
     start = args.start if args.start is not None else pick_start()

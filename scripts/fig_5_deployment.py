@@ -18,7 +18,7 @@ the figure fills itself in once the runs are done:
 
 Where the files come from:
   python scripts/xylo_accelerated.py
-      -> data/xylo/accelerated_chip_<v15>/annotated_trace.npz, chip_vs_sim.csv, meta.json
+      -> data/xylo/accelerated_chip_<v16>/annotated_trace.npz, chip_vs_sim.csv, meta.json
   python scripts/xylo_realtime.py --duration 300 --tag idle
       -> data/xylo/idle.npz
   python scripts/xylo_realtime.py --play <recording> --start <s> --length <s>
@@ -107,7 +107,7 @@ def panel_trace(ax, acc, length=40.0):
     i0 = int(np.argmax(score)) if len(score) else 0
     t = (i0 + np.arange(min(n, len(c) - i0))) * dt
     ax.plot(t, s[i0:i0 + len(t)], color=SIM, lw=1.6, label='simulation')
-    ax.plot(t, c[i0:i0 + len(t)], color=C['v15'], lw=0.7, label='chip')
+    ax.plot(t, c[i0:i0 + len(t)], color=C['net'], lw=0.7, label='chip')
     ax.axhline(fs.THRESHOLD, color=C['muted'], lw=0.6, ls=(0, (2, 1.5)))
     ax.set_xlim(t[0], t[-1])
     ax.set_xlabel(f'time in {Path(f).stem} (s)')
@@ -119,7 +119,7 @@ def panel_trace(ax, acc, length=40.0):
 def panel_agreement(ax, acc):
     d = acc['agree']
     y = np.arange(len(d))
-    ax.scatter(d['disagree_pct'], y, s=10, color=C['v15'], lw=0, zorder=3)
+    ax.scatter(d['disagree_pct'], y, s=10, color=C['net'], lw=0, zorder=3)
     ax.set_yticks(y)
     ax.set_yticklabels([f"{f.split('_')[0]} {f.split('_')[1][:4]}-{f.split('_')[1][4:6]}-{f.split('_')[1][6:8]}"
                         for f in d['file']],
@@ -146,7 +146,7 @@ def panel_field(ax, acc):
     ths = np.round(np.arange(0.6, 2.01, 0.1), 2)
     hours = sum(a.examined_seconds for a in done) / 3600
     for name, traces, colour, lw in (('simulation', acc['sim'], SIM, 2.0),
-                                     ('chip', acc['chip'], C['v15'], 1.0)):
+                                     ('chip', acc['chip'], C['net'], 1.0)):
         pts = []
         for th in ths:
             s = [ev.score(a, traces[a.filename][:len(acc['chip'][a.filename])], dt, th, rule)
@@ -210,7 +210,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--accelerated', type=Path,
-                   default=XYLO / f'accelerated_chip_{Path(fs.V15).stem}',
+                   default=XYLO / f'accelerated_chip_{Path(fs.NET).stem}',
                    help='run directory of xylo_accelerated.py')
     p.add_argument('--idle', type=Path, default=XYLO / 'idle.npz',
                    help='an idle real-time session')

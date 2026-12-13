@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Figure 2. How the final model (v15) learned, measured on the held-out tune
+Figure 2. How the final model (v16) learned, measured on the held-out tune
 fold (four sites none of the training clips came from).
 
   a  training loss per epoch
@@ -8,7 +8,7 @@ fold (four sites none of the training clips came from).
   c  held-out balanced accuracy at the best threshold
   d  that best threshold; it stays near the trained threshold 1.0, which is the
      operating threshold on the annotated recordings (the epoch-2500 value,
-     1.058, is marked for reference)
+     1.119, is marked for reference)
 
 The held-out measurements are on streams: the 3456 tune clips joined into
 streams of 8 and run from rest, each clip scored by its peak readout
@@ -19,8 +19,8 @@ Quantisation-aware training ramps the weights from float to the chip's integer
 grid over epochs 0-1500 (shaded) and holds them there to epoch 2500.
 
 Reads:
-  data/loss/synnetqatv15_stitch4_history.json   held-out entries
-  data/loss/synnetqatv15_stitch4_loss.npy
+  data/loss/synnetqatv16_stitch4_history.json   held-out entries
+  data/loss/synnetqatv16_stitch4_loss.npy
 
     python scripts/fig_2_training.py
 """
@@ -36,7 +36,7 @@ QAT_END = 1500
 
 
 def history():
-    h = json.loads((fs.DATA / 'loss' / 'synnetqatv15_stitch4_history.json').read_text())
+    h = json.loads((fs.DATA / 'loss' / f'{fs.RUN}_history.json').read_text())
     e = [x for x in h['held_out'] if 'stream' in x]
     return {'epoch': np.array([x['epoch'] for x in e]),
             **{k: np.array([x['stream'][k] for x in e])
@@ -61,15 +61,15 @@ def main():
     import matplotlib.pyplot as plt
 
     h = history()
-    loss = np.load(fs.DATA / 'loss' / 'synnetqatv15_stitch4_loss.npy')
+    loss = np.load(fs.DATA / 'loss' / f'{fs.RUN}_loss.npy')
 
     fig, axes = plt.subplots(1, 4, figsize=(fs.DOUBLE, 1.95))
     plt.subplots_adjust(wspace=0.42)
 
     ax = axes[0]
     qat_shade(ax, label=True)
-    ax.plot(loss, color=C['v15'], lw=0.3, alpha=0.35)
-    ax.plot(smooth(loss), color=C['v15'], lw=1.2)
+    ax.plot(loss, color=C['net'], lw=0.3, alpha=0.35)
+    ax.plot(smooth(loss), color=C['net'], lw=1.2)
     ax.set_yscale('log')
     ax.set_ylim(0.07, 6)
     ax.set_ylabel('training loss')
@@ -81,14 +81,15 @@ def main():
             ('best_threshold', 'best threshold (readout)', (0, 2.0))]
     for ax, (key, ylabel, ylim) in zip(axes[1:], rows):
         qat_shade(ax)
-        ax.plot(h['epoch'], h[key], color=C['v15'], lw=1.1)
+        ax.plot(h['epoch'], h[key], color=C['net'], lw=1.1)
         ax.set_ylabel(ylabel)
         ax.set_ylim(*ylim)
 
     ax = axes[3]
     ax.axhline(fs.THRESHOLD, color=C['line'], lw=0.6, ls=':')
     thr = h['best_threshold'][-1]
-    ax.plot(h['epoch'][-1], thr, 'o', ms=5, mfc='white', mec=C['v15'], mew=1.3, zorder=4)
+    ax.plot(h['epoch'][-1], thr, 'o', ms=5, mfc='white', mec=C['net'], mew=1.3, zorder=4,
+            clip_on=False)
     ax.annotate(f'epoch 2500: {thr:.3f}', (h['epoch'][-1], thr), xytext=(2450, 1.75),
                 ha='right', fontsize=fs.FONT - 2, color=C['text'],
                 arrowprops=dict(arrowstyle='-', color=C['muted'], lw=0.5))
