@@ -142,6 +142,7 @@ def report(run_dir, anns, args):
     chip = np.load(run_dir / 'annotated_trace.npz')
     meta = json.loads((run_dir / 'meta.json').read_text())
     dt, th = float(chip['dt']), meta['threshold']
+    b = meta.get('backend', 'chip')       # which backend made these traces
     sim_file = ev.out_dir / f"annotated_{Path(meta['checkpoint']).stem}_trace.npz"
     sim = np.load(sim_file) if sim_file.exists() else None
     done = [a for a in anns if a.filename in chip.files]
@@ -154,11 +155,13 @@ def report(run_dir, anns, args):
             c = chip[a.filename]
             rows.append({'file': a.filename, **compare(c, sim[a.filename][:len(c)], dt, th, args)})
         df = pd.DataFrame(rows).set_index('file')
-        print(f"\nchip against the simulation ({sim_file.name}), threshold {th}:")
+        df.columns = [c.replace('chip', b) for c in df.columns]
+        print(f"\n{b} against the training network's simulation ({sim_file.name}), "
+              f"threshold {th}:")
         print(df.round(4).to_string())
-        print(f"alarms on both: {df.alarms_matched.sum()} of {df.alarms_chip.sum()} chip, "
+        print(f"alarms on both: {df.alarms_matched.sum()} of {df[f'alarms_{b}'].sum()} {b}, "
               f"{df.alarms_sim.sum()} simulated")
-        df.to_csv(run_dir / 'chip_vs_sim.csv')
+        df.to_csv(run_dir / f'{b}_vs_sim.csv')
     else:
         print(f"\nno simulated trace at {sim_file}; run evaluate_annotated.py first")
 
@@ -168,7 +171,7 @@ def report(run_dir, anns, args):
         return
     score_args = SimpleNamespace(merge=args.merge, early=0.25, late=1.0)
     rows = []
-    for name, traces in [('chip', chip)] + ([('sim', sim)] if sim is not None else []):
+    for name, traces in [(b, chip)] + ([('sim', sim)] if sim is not None else []):
         for t in sorted({0.8, 0.9, 1.0, 1.1, 1.2, th}):
             s = [ev.score(a, traces[a.filename][:len(chip[a.filename])], dt, t, score_args)
                  for a in done]
@@ -176,7 +179,8 @@ def report(run_dir, anns, args):
             rows.append({'run': name, 'threshold': t,
                          'recall': sum(x['found'] for x in s) / max(1, sum(x['calls'] for x in s)),
                          'false_alarms_per_h': sum(x['false_alarms'] for x in s) / hours})
-    print(f"\nfield metrics on the {len(done)} recordings run so far:")
+    print(f"\nfield metrics on the {len(done)} recordings run so far "
+          f"({b} = this run, sim = the training network):")
     print(pd.DataFrame(rows).pivot(index='threshold', columns='run').round(3).to_string())
 
 
