@@ -44,6 +44,15 @@ class TrainingConfig:
     qat_enabled: bool = False
     qat_warmup: int = 0           # epochs over which qat_alpha ramps from 0 to 1; 0 means no ramp
     qat_quantize_decay: bool = False  # if True, also fake-quantize the dash (bitshift) decays during QAT
+    # Run the neurons in the chip's own arithmetic once qat_alpha is 1:
+    # integer states, floor-shift decays, and the one-step delay on hidden
+    # spikes (rockpool SynNetQAT.qat_chip_dynamics). Without it the network
+    # decays in floating point and passes spikes between layers within a step,
+    # and the deployed chip parts ways with it (XyloSim readout r ~0.83 on a
+    # field recording, about twice the time above threshold). With it the
+    # network reproduces XyloSim at every step. It needs the weights on the
+    # int8 grid, so during a qat_warmup ramp it switches on when alpha reaches 1.
+    qat_chip_dynamics: bool = False
     grad_clip: Optional[float] = None
     label_amplitude: float = 1.0
     checkpoint_every: int = 50
@@ -359,6 +368,7 @@ def train(cfg: TrainingConfig):
     net.qat_enabled = cfg.qat_enabled
     net.qat_quantize_decay = cfg.qat_quantize_decay
     net.qat_alpha = 0.0 if cfg.qat_warmup > 0 else 1.0
+    net.qat_chip_dynamics = cfg.qat_chip_dynamics and net.qat_alpha >= 1.0
 
     net.to(device)
     net.train()
@@ -460,6 +470,7 @@ def train(cfg: TrainingConfig):
     for epoch in range(start_epoch, cfg.n_epochs):
         if cfg.qat_warmup > 0:
             net.qat_alpha = min(1.0, epoch / cfg.qat_warmup)
+        net.qat_chip_dynamics = cfg.qat_chip_dynamics and net.qat_alpha >= 1.0
 
         batch_idc = sample_batch(cfg.batch_size, signal_idx, strata,
                                  generator=batch_rng, mix=mix, neg_p=neg_p)
