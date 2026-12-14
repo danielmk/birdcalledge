@@ -53,6 +53,14 @@ class TrainingConfig:
     # network reproduces XyloSim at every step. It needs the weights on the
     # int8 grid, so during a qat_warmup ramp it switches on when alpha reaches 1.
     qat_chip_dynamics: bool = False
+    # With resume: the base learning rate the restored optimizer's schedule
+    # starts from, instead of the one saved in its state. A run resumed after
+    # its anneal finished (lr at zero) to train on, e.g. a fine-tune in the
+    # chip's arithmetic, needs a schedule of its own and usually a lower peak.
+    # The optimizer's moment estimates still come from the checkpoint: a fresh
+    # optimizer's first step moves every weight by the full learning rate and
+    # set a converged v16 back from loss 0.11 to 0.54 in one step.
+    resume_lr: Optional[float] = None
     grad_clip: Optional[float] = None
     label_amplitude: float = 1.0
     checkpoint_every: int = 50
@@ -422,6 +430,9 @@ def train(cfg: TrainingConfig):
         raise ValueError(f"Unknown optimizer: {cfg.optimizer}")
     if cfg.resume:
         optimizer.load_state_dict(ckpt['optimizer_state'])
+        if cfg.resume_lr is not None:
+            for group in optimizer.param_groups:
+                group['lr'] = group['initial_lr'] = cfg.resume_lr
 
     if cfg.lr_scheduler is None:
         scheduler = None
