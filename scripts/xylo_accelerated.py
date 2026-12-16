@@ -188,8 +188,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--checkpoint', default=xd.CHECKPOINT)
-    p.add_argument('--threshold', type=float, default=1.0,
-                   help='detection threshold the network is quantized at')
+    p.add_argument('--threshold', type=float, default=xd.THRESHOLD,
+                   help='detection threshold (default the operating one, xylo_deploy.THRESHOLD); '
+                        'it sets the chip readout threshold only, not the weights')
     p.add_argument('--backend', choices=BACKENDS, default='chip')
     p.add_argument('--chunk', type=float, default=30.0, help='seconds per evolve call')
     p.add_argument('--limit', type=int, help='only the first N recordings')

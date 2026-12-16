@@ -615,7 +615,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--checkpoint', default=xd.CHECKPOINT)
-    p.add_argument('--threshold', type=float, default=1.0)
+    p.add_argument('--threshold', type=float, default=xd.THRESHOLD)
     p.add_argument('--duration', type=float, default=120.0,
                    help='session length in s without --play')
     p.add_argument('--play', help='recording name (or path) to play through the speaker')
