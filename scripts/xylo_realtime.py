@@ -115,9 +115,8 @@ def band_dbfs(audio, sr, band=CALL_BAND):
     return 20 * np.log10(np.sqrt(np.mean(y ** 2)) + 1e-12)
 
 
-def make_cal(path, dbfs=-20.0, seconds=60.0, sr=PLAYBACK_SR, band=CALL_BAND):
-    """Pink noise in the call band at an RMS of dbfs."""
-    import soundfile as sf
+def cal_noise(dbfs=-20.0, seconds=60.0, sr=PLAYBACK_SR, band=CALL_BAND):
+    """Pink noise in the call band at an RMS of dbfs, the same every time."""
     from scipy.signal import butter, sosfiltfilt
 
     n = int(seconds * sr)
@@ -135,6 +134,15 @@ def make_cal(path, dbfs=-20.0, seconds=60.0, sr=PLAYBACK_SR, band=CALL_BAND):
     x[-len(ramp):] *= ramp[::-1]
     if np.abs(x).max() >= 1:
         raise ValueError(f"{dbfs} dBFS clips; choose a lower level")
+
+    return x
+
+
+def make_cal(path, dbfs=-20.0, seconds=60.0, sr=PLAYBACK_SR, band=CALL_BAND):
+    """Write the calibration noise to a file."""
+    import soundfile as sf
+
+    x = cal_noise(dbfs, seconds, sr, band)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     sf.write(str(path), x.astype(np.float32), int(sr), subtype='PCM_24')

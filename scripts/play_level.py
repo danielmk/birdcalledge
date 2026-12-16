@@ -1,0 +1,164 @@
+"""
+Play sound through the PC's audio output, with no board, to measure the level
+at the dev kit's microphone with a sound level meter before real-time sessions.
+
+What it plays is exactly what xylo_realtime.py plays: the same calibration
+noise (pink noise in the call band, 1.2-2.5 kHz, at -20 dBFS RMS -- the same
+samples as --make-cal writes) and the same recordings through the same loader
+and gain. So a reading taken here is the --spl-cal of every later session, as
+long as nothing between the PC and the air changes: output device, OS volume,
+speaker volume knob, speaker position and distance, room.
+
+1. Find the output device (the aux/headphone jack) and note its index:
+
+       python scripts/play_level.py --list-devices
+
+2. The room with nothing playing (meter: slow, Z or C weighting, Leq):
+
+       python scripts/play_level.py --room 30
+
+3. The calibration noise, meter at the microphone, Leq over 30 s. Pass the
+   reading to xylo_realtime.py as --spl-cal; it should be at least 10 dB above
+   the room:
+
+       python scripts/play_level.py --output-device 3
+
+4. Optionally a stretch of a field recording, to hear it and to read its
+   level. With --spl-cal the script predicts what the meter should read in the
+   call band, a check on the calibration:
+
+       python scripts/play_level.py --play YACHOOP_20180606_060000.flac \\
+           --start 400 --length 30 --gain -6 --spl-cal 74 --output-device 3
+
+Ctrl-C stops playback. Each run appends a line to data/xylo/play_level_log.csv
+(what was played, on which device, at what file level); add the meter reading
+there by hand, or keep it in the lab notebook with the --note text.
+"""
+
+import argparse
+import csv
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+sys.path.insert(0, str(Path(__file__).parent))
+
+import xylo_deploy as xd
+from xylo_realtime import CALL_BAND, PLAYBACK_SR, band_dbfs, cal_noise, load_playback
+
+
+def device_name(sd, device):
+    info = sd.query_devices(device, 'output')
+    return f"{info['index']}: {info['name']} ({sd.query_hostapis(info['hostapi'])['name']})"
+
+
+def countdown(seconds, what):
+    for left in range(int(seconds), 0, -1):
+        print(f"\r{what} in {left} s ", end='', flush=True)
+        time.sleep(1)
+    print(f"\r{what} now{' ' * 10}", flush=True)
+
+
+def play(sd, audio, sr, device):
+    """Play to the end, or until Ctrl-C."""
+    t0 = time.time()
+    try:
+        sd.play(audio.astype(np.float32), sr, device=device)
+        sd.wait()
+    except KeyboardInterrupt:
+        sd.stop()
+        print("stopped")
+
+    return time.time() - t0
+
+
+def log(row):
+    path = xd.out_dir / 'play_level_log.csv'
+    new = not path.exists()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, 'a', newline='') as f:
+        w = csv.DictWriter(f, fieldnames=list(row))
+        if new:
+            w.writeheader()
+        w.writerow(row)
+    print(f"logged to {path}")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--list-devices', action='store_true', help='list audio devices and exit')
+    p.add_argument('--output-device', default=None,
+                   help='sounddevice output device, index or name (default: the system one)')
+    p.add_argument('--room', type=float, metavar='S',
+                   help='play nothing for S seconds: time a reading of the room')
+    p.add_argument('--seconds', type=float, default=60.0,
+                   help='length of the calibration noise')
+    p.add_argument('--cal-dbfs', type=float, default=-20.0,
+                   help='calibration noise level; keep the default that xylo_realtime.py uses')
+    p.add_argument('--play', help='a recording name (or path) instead of the calibration noise')
+    p.add_argument('--start', type=float, default=0.0, help='s into the recording')
+    p.add_argument('--length', type=float, default=30.0, help='s of the recording to play')
+    p.add_argument('--gain', type=float, default=0.0, help='playback gain in dB')
+    p.add_argument('--spl-cal', type=float,
+                   help='meter reading for the calibration noise: predicts the recording\'s level')
+    p.add_argument('--countdown', type=float, default=5.0,
+                   help='s to wait before playing, to get to the meter')
+    p.add_argument('--note', default='', help='speaker, volume settings, distance, room...')
+    args = p.parse_args()
+
+    import sounddevice as sd
+
+    if args.list_devices:
+        print(sd.query_devices())
+        print(f"\ndefault output: {device_name(sd, None)}")
+        return
+    device = int(args.output_device) if str(args.output_device).isdigit() else args.output_device
+    dev = device_name(sd, device)
+
+    if args.room:
+        print(f"room: nothing plays for {args.room:.0f} s; read the meter (Leq)")
+        countdown(args.countdown, 'quiet starts')
+        countdown(args.room, 'quiet ends')
+        log({'time': datetime.now().isoformat(timespec='seconds'), 'what': 'room',
+             'device': dev, 'gain_db': '', 'file_band_dbfs': '', 'seconds': args.room,
+             'predicted_db_spl': '', 'note': args.note})
+        return
+
+    if args.play:
+        name, audio, sr = load_playback(args.play, args.start, args.length, args.gain)
+        what = f"{name} from {args.start:g} s, gain {args.gain:+g} dB"
+    else:
+        sr = PLAYBACK_SR
+        audio = cal_noise(args.cal_dbfs, args.seconds, sr)
+        what = f"calibration noise, {args.cal_dbfs:g} dBFS"
+    level = band_dbfs(audio, sr)
+    peak = 20 * np.log10(np.abs(audio).max() + 1e-12)
+    print(f"playing {what}: {len(audio) / sr:.0f} s on {dev}")
+    print(f"  {CALL_BAND[0]:.0f}-{CALL_BAND[1]:.0f} Hz band level in the file "
+          f"{level:.1f} dBFS, peak {peak:.1f} dBFS")
+    predicted = ''
+    if args.play and args.spl_cal is not None:
+        # the conversion xylo_realtime.call_levels() makes for each played call
+        predicted = round(level + args.spl_cal - args.cal_dbfs, 1)
+        print(f"  with --spl-cal {args.spl_cal:g}: the call band of this stretch should read "
+              f"about {predicted} dB SPL at the microphone (band-limited; a broadband "
+              f"meter adds the recording's sound outside the band)")
+    else:
+        print("  meter at the microphone: slow, Z or C weighting, Leq over the playback; "
+              "that reading is --spl-cal")
+
+    countdown(args.countdown, 'playback starts')
+    played = play(sd, audio, sr, device)
+    print(f"played {played:.0f} s")
+    log({'time': datetime.now().isoformat(timespec='seconds'), 'what': what, 'device': dev,
+         'gain_db': args.gain if args.play else '', 'file_band_dbfs': round(level, 2),
+         'seconds': round(played, 1), 'predicted_db_spl': predicted, 'note': args.note})
+
+
+if __name__ == '__main__':
+    main()
