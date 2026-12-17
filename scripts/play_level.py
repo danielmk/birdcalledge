@@ -31,12 +31,19 @@ speaker volume knob, speaker position and distance, room.
            --start 400 --length 30 --gain -6 --spl-cal 74 --output-device 3
 
 Ctrl-C stops playback. Each run appends a line to data/xylo/play_level_log.csv
-(what was played, on which device, at what file level); add the meter reading
-there by hand, or keep it in the lab notebook with the --note text.
+(what was played, on which device, at what file level, and the system's output
+volume, the stream's volume and mute as audio_state.py reads them before,
+during and after playback); add the meter reading there by hand, or keep it in
+the lab notebook with the --note text. The whole audio state, the sound card's
+mixer included, goes to data/xylo/play_level_audio.jsonl under the same time.
+Anything off -- output not at 100 %, muted, changed during playback -- is
+printed before and after playing.
 """
 
 import argparse
 import csv
+import json
+import os
 import sys
 import time
 from datetime import datetime
@@ -47,6 +54,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent.parent))
 sys.path.insert(0, str(Path(__file__).parent))
 
+import audio_state
 import xylo_deploy as xd
 from xylo_realtime import CALL_BAND, PLAYBACK_SR, band_dbfs, cal_noise, load_playback
 
@@ -64,28 +72,69 @@ def countdown(seconds, what):
 
 
 def play(sd, audio, sr, device):
-    """Play to the end, or until Ctrl-C."""
+    """Play to the end, or until Ctrl-C. Returns the seconds played and the
+    audio settings read half a second in, this program's stream included."""
     t0 = time.time()
+    during = None
     try:
         sd.play(audio.astype(np.float32), sr, device=device)
+        time.sleep(0.5)
+        during = audio_state.read(os.getpid())
         sd.wait()
     except KeyboardInterrupt:
         sd.stop()
         print("stopped")
 
-    return time.time() - t0
+    return time.time() - t0, during
 
 
-def log(row):
+def audio_check(state, playing, when):
+    print(f"  audio {when}: {audio_state.summary(state)}")
+    for w in audio_state.check(state, playing):
+        print(f"  WARNING: {w}")
+
+
+def log(row, audio):
+    """A line in the CSV log, the whole audio state in the JSON-lines log."""
     path = xd.out_dir / 'play_level_log.csv'
-    new = not path.exists()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, 'a', newline='') as f:
-        w = csv.DictWriter(f, fieldnames=list(row))
-        if new:
+    rows = []
+    if path.exists():
+        with open(path, newline='') as f:
+            rows = list(csv.DictReader(f))
+    fields = list(dict.fromkeys([k for r in rows for k in r] + list(row)))
+    if rows and fields != list(rows[0]):
+        # older lines lack the newer columns: write the file again with all
+        with open(path, 'w', newline='') as f:
+            w = csv.DictWriter(f, fieldnames=fields)
             w.writeheader()
-        w.writerow(row)
+            w.writerows(rows + [row])
+    else:
+        with open(path, 'a', newline='') as f:
+            w = csv.DictWriter(f, fieldnames=fields)
+            if not rows:
+                w.writeheader()
+            w.writerow(row)
+    with open(xd.out_dir / 'play_level_audio.jsonl', 'a') as f:
+        f.write(json.dumps({'time': row['time'], **audio}) + '\n')
     print(f"logged to {path}")
+
+
+def audio_columns(before, during, after):
+    """The settings that decide the level, as CSV columns."""
+    def pct(v):
+        return '' if not v else '/'.join(str(p) for p in v['percent'])
+
+    stream = (during or {}).get('stream') or {}
+    warnings = audio_state.check(during or before, playing=during is not None)
+    if audio_state.changed(before, after):
+        warnings.append('output volume or mute changed during playback')
+
+    return {'output_volume_pct': pct(before.get('sink_volume')),
+            'output_mute': before.get('sink_mute', ''),
+            'stream_volume_pct': pct(stream.get('volume')),
+            'stream_mute': stream.get('mute', ''),
+            'audio_warnings': '; '.join(warnings)}
 
 
 def main():
@@ -120,13 +169,17 @@ def main():
     device = int(args.output_device) if str(args.output_device).isdigit() else args.output_device
     dev = device_name(sd, device)
 
+    before = audio_state.read()
     if args.room:
         print(f"room: nothing plays for {args.room:.0f} s; read the meter (Leq)")
         countdown(args.countdown, 'quiet starts')
         countdown(args.room, 'quiet ends')
+        after = audio_state.read()
         log({'time': datetime.now().isoformat(timespec='seconds'), 'what': 'room',
              'device': dev, 'gain_db': '', 'file_band_dbfs': '', 'seconds': args.room,
-             'predicted_db_spl': '', 'note': args.note})
+             'predicted_db_spl': '', 'note': args.note,
+             **audio_columns(before, None, after)},
+            {'before': before, 'after': after})
         return
 
     if args.play:
@@ -152,12 +205,22 @@ def main():
         print("  meter at the microphone: slow, Z or C weighting, Leq over the playback; "
               "that reading is --spl-cal")
 
+    audio_check(before, False, 'before')
+
     countdown(args.countdown, 'playback starts')
-    played = play(sd, audio, sr, device)
+    played, during = play(sd, audio, sr, device)
+    after = audio_state.read()
     print(f"played {played:.0f} s")
+    if during is not None:
+        audio_check(during, True, 'during')
+    if audio_state.changed(before, after):
+        print(f"  WARNING: output volume or mute changed during playback; now "
+              f"{audio_state.summary(after)}. Measure again.")
     log({'time': datetime.now().isoformat(timespec='seconds'), 'what': what, 'device': dev,
          'gain_db': args.gain if args.play else '', 'file_band_dbfs': round(level, 2),
-         'seconds': round(played, 1), 'predicted_db_spl': predicted, 'note': args.note})
+         'seconds': round(played, 1), 'predicted_db_spl': predicted, 'note': args.note,
+         **audio_columns(before, during, after)},
+        {'before': before, 'during': during, 'after': after})
 
 
 if __name__ == '__main__':

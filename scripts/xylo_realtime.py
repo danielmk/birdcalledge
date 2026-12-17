@@ -77,6 +77,12 @@ tools check this and put a number on it:
    front end's gain are not calibrated, so the meter's reading stays the
    absolute number for the paper.
 
+The system's audio settings -- output volume and mute, this program's stream
+volume, the sound card's mixer -- are read before, during and after each
+session (audio_state.py) and kept in the session's meta['audio']; anything
+off is printed at the start and in the report. Our scripts set only the
+digital --gain; everything after it is outside them.
+
 3. A level sweep (--gains): the same playback at several gains, one session
    each, with a summary table across them -- detection (or front-end
    agreement, with --afe) against the level at the microphone.
@@ -87,6 +93,7 @@ tools check this and put a number on it:
 
 import argparse
 import json
+import os
 import sys
 import threading
 import time
@@ -98,6 +105,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent.parent))
 sys.path.insert(0, str(Path(__file__).parent))
 
+import audio_state
 import xylo_deploy as xd
 
 RAILS = ('io_power', 'analog_power', 'digital_power')
@@ -216,6 +224,10 @@ def prepare(args):
                                        'gain_db': args.gain, 'lead_s': args.lead,
                                        'output_device': args.output_device},
     }
+    meta['audio'] = {'before': audio_state.read()}
+    print(f"audio: {audio_state.summary(meta['audio']['before'])}", flush=True)
+    for w in audio_state.check(meta['audio']['before']) if play else []:
+        print(f"  WARNING: {w}", flush=True)
     kind = 'afe' if args.afe else 'realtime'
     if args.tag:
         tag = args.tag
@@ -236,7 +248,10 @@ def start_player(play, s, args):
     def run():
         time.sleep(args.lead)
         s.events['play_start'] = s.now()
-        sd.play(play[1], play[2], device=args.output_device, blocking=True)
+        sd.play(play[1], play[2], device=args.output_device)
+        time.sleep(0.5)
+        s.meta['audio']['during'] = audio_state.read(os.getpid())
+        sd.wait()
         s.events['play_end'] = s.now()
 
     player = threading.Thread(target=run, daemon=True)
@@ -301,6 +316,7 @@ def record(args):
     finally:
         xm._power_monitor.stop_auto_power_measurement()
         s.meta['ended'] = time.strftime('%Y-%m-%d %H:%M:%S')
+        s.meta['audio']['after'] = audio_state.read()
         s.save(path)
 
     steps = np.asarray(s.step)
@@ -334,6 +350,7 @@ def record_afe(args):
     raster = raster[0] if raster.ndim == 3 else raster
 
     meta['ended'] = time.strftime('%Y-%m-%d %H:%M:%S')
+    meta['audio']['after'] = audio_state.read()
     xd.save_npz(path, raster=raster.astype(np.int16),
                 meta=json.dumps(meta | {'events': s.events}))
     print(f"wrote {path}: {len(raster)} steps x {raster.shape[1]} channels, "
@@ -367,6 +384,23 @@ def call_levels(play, spl_cal, calls):
     return np.asarray(out)
 
 
+def audio_report(meta):
+    """The system audio settings the session played with, and what was off."""
+    audio = meta.get('audio')
+    if not audio:
+        print("  audio settings: not recorded (session from before audio_state.py)")
+        return
+    played = meta.get('play') is not None
+    during = audio.get('during')
+    print(f"  audio: {audio_state.summary(during or audio['before'])}")
+    for w in audio_state.check(during or audio['before'], playing=during is not None) \
+            if played else []:
+        print(f"  audio WARNING: {w}")
+    if 'after' in audio and audio_state.changed(audio['before'], audio['after']):
+        print(f"  audio WARNING: output volume or mute changed during the session: "
+              f"{audio_state.summary(audio['before'])} -> {audio_state.summary(audio['after'])}")
+
+
 def report(path, args):
     """Power, and agreement with the simulation for a played annotated recording.
     Returns a one-row summary for the sweep table."""
@@ -391,6 +425,7 @@ def report(path, args):
 
     print(f"\n{path.name}: {meta['checkpoint']}, threshold {meta['threshold']}, "
           f"{len(step)} steps = {t_chip[-1]:.0f} s of chip time")
+    audio_report(meta)
     print(f"  {np.sum(np.diff(d['step']) > 1)} gaps in the step count, "
           f"{np.sum(d['spike'])} output spikes")
 
@@ -506,6 +541,7 @@ def report_afe(d, meta, path, args):
     t = np.arange(len(raster)) * dt
     print(f"\n{path.name}: front end, normalisation {'on' if meta['dn_active'] else 'off'}, "
           f"{t[-1] + dt:.0f} s, {int(raster.sum())} events")
+    audio_report(meta)
     if 'play_start' not in events:
         rate = raster.sum(0) / (t[-1] + dt)
         print("events per s per channel:", np.round(rate, 1))
