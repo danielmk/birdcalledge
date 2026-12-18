@@ -314,7 +314,10 @@ def record(args):
     except KeyboardInterrupt:
         print("stopped by hand", flush=True)
     finally:
-        xm._power_monitor.stop_auto_power_measurement()
+        try:
+            xm._power_monitor.stop_auto_power_measurement()
+        except Exception as e:           # the board gone: still save what we have
+            print(f"could not stop the power measurement: {e!r}", flush=True)
         s.meta['ended'] = time.strftime('%Y-%m-%d %H:%M:%S')
         s.meta['audio']['after'] = audio_state.read()
         s.save(path)
