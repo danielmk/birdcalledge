@@ -44,6 +44,30 @@ pactl set-sink-volume @DEFAULT_SINK@ 100%
 pactl set-sink-mute @DEFAULT_SINK@ 0
 ```
 
+## Which output device the scripts play on
+
+Device *numbers* (`--output-device 0`) are not stable: PortAudio numbers the
+devices afresh every time a script starts, so a USB device plugging in (the
+dev kit), an HDMI screen waking, or the sound server restarting shifts them.
+Low numbers on Linux are usually the raw hardware (`hw:0,0`): that bypasses
+the sound server, works only while the sound server is not using the card,
+and ignores the system volume.
+
+Play through the sound server by *name* instead, and choose the jack there:
+
+```bash
+python scripts/play_level.py --list-devices      # look for 'pulse' or 'pipewire'
+pactl set-default-sink <the analog output, from 'pactl list short sinks'>
+pactl set-sink-port @DEFAULT_SINK@ analog-output-headphones   # the aux jack
+python scripts/play_level.py --output-device pulse
+python scripts/xylo_realtime.py ... --output-device pulse
+```
+
+A name is matched as part of a device's name, case ignored, and must match
+one device only. The volume settings above then all apply, and the scripts'
+audio log shows our stream (it says "stream not found" when a raw hardware
+device was used).
+
 ## Our stream's volume
 
 The sound server remembers a volume for each program, so Python's stream can
