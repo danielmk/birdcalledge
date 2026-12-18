@@ -224,6 +224,12 @@ def prepare(args):
                                        'gain_db': args.gain, 'lead_s': args.lead,
                                        'output_device': args.output_device},
     }
+    if play:
+        # a device that cannot play this fails here, not in the player thread
+        # after the session has started
+        meta['play']['output_device_name'] = audio_state.check_output(
+            args.output_device, play[2])
+        print(f"playing on {meta['play']['output_device_name']}", flush=True)
     meta['audio'] = {'before': audio_state.read()}
     print(f"audio: {audio_state.summary(meta['audio']['before'])}", flush=True)
     for w in audio_state.check(meta['audio']['before']) if play else []:
@@ -248,10 +254,16 @@ def start_player(play, s, args):
     def run():
         time.sleep(args.lead)
         s.events['play_start'] = s.now()
-        sd.play(play[1], play[2], device=args.output_device)
-        time.sleep(0.5)
-        s.meta['audio']['during'] = audio_state.read(os.getpid())
-        sd.wait()
+        try:
+            sd.play(play[1], play[2], device=args.output_device)
+            time.sleep(0.5)
+            s.meta['audio']['during'] = audio_state.read(os.getpid())
+            sd.wait()
+        except Exception as e:
+            # kept in the session file, and loud: a session without its sound
+            # must not pass for one with it
+            s.events['play_error'] = repr(e)
+            print(f"\n*** PLAYBACK FAILED, nothing is playing: {e!r}\n", flush=True)
         s.events['play_end'] = s.now()
 
     player = threading.Thread(target=run, daemon=True)
@@ -389,6 +401,9 @@ def call_levels(play, spl_cal, calls):
 
 def audio_report(meta):
     """The system audio settings the session played with, and what was off."""
+    err = meta.get('events', {}).get('play_error')
+    if err:
+        print(f"  *** PLAYBACK FAILED: nothing was played ({err}); the session has no sound")
     audio = meta.get('audio')
     if not audio:
         print("  audio settings: not recorded (session from before audio_state.py)")
@@ -674,7 +689,7 @@ def main():
     p.add_argument('--lead', type=float, default=30.0,
                    help='s of quiet before playback (idle power, baseline alarms)')
     p.add_argument('--tail', type=float, default=10.0, help='s after playback')
-    p.add_argument('--output-device', default=None,
+    p.add_argument('--output-device', default=None, type=audio_state.output_device,
                    help='sounddevice output device (index or name)')
     p.add_argument('--afe', action='store_true',
                    help='record the front end (microphone -> 16 spike channels) '

@@ -40,6 +40,23 @@ def run(*cmd):
     return out.stdout if out.returncode == 0 else None
 
 
+def output_device(value):
+    """An output device as given on the command line: a number is the device
+    index; anything else is matched against device names by sounddevice. As
+    a string, '0' would match every device with a 0 in its name."""
+    return int(value) if str(value).strip().isdigit() else value
+
+
+def check_output(device, samplerate, channels=1):
+    """Fail now, before a session starts, if this device cannot play this."""
+    import sounddevice as sd
+
+    sd.check_output_settings(device=device, samplerate=samplerate, channels=channels)
+    info = sd.query_devices(device, 'output')
+
+    return f"{info['index']}: {info['name']}"
+
+
 def parse_volume(text):
     """Per-channel percent and dB from a pactl 'Volume:' line."""
     if not text:

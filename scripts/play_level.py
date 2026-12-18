@@ -141,7 +141,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--list-devices', action='store_true', help='list audio devices and exit')
-    p.add_argument('--output-device', default=None,
+    p.add_argument('--output-device', default=None, type=audio_state.output_device,
                    help='sounddevice output device, index or name (default: the system one)')
     p.add_argument('--room', type=float, metavar='S',
                    help='play nothing for S seconds: time a reading of the room')
@@ -166,7 +166,7 @@ def main():
         print(sd.query_devices())
         print(f"\ndefault output: {device_name(sd, None)}")
         return
-    device = int(args.output_device) if str(args.output_device).isdigit() else args.output_device
+    device = args.output_device
     dev = device_name(sd, device)
 
     before = audio_state.read()
