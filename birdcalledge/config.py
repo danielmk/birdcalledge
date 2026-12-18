@@ -12,6 +12,11 @@ elif platform.system() == 'Linux':
 # Renamed from "birdcalledgeraw", which no longer exists.
 okeon_bucket = bucket_root / "okeon"
 
+# Local copies of recordings, for machines without the bucket (the dev kit's
+# PC): data/raw_audio/<name>.flac in this repository, flat or laid out like
+# the archive. Looked in before the bucket (annotation.recording_path).
+raw_audio_dir = pathlib.Path(__file__).resolve().parent.parent / "data" / "raw_audio"
+
 # The BirdNET survey over that archive: all_detections.csv and the per-site runs.
 birdnet_bucket = bucket_root / "okeon_birdnet"
 
