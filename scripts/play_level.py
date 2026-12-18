@@ -59,11 +59,6 @@ import xylo_deploy as xd
 from xylo_realtime import CALL_BAND, PLAYBACK_SR, band_dbfs, cal_noise, load_playback
 
 
-def device_name(sd, device):
-    info = sd.query_devices(device, 'output')
-    return f"{info['index']}: {info['name']} ({sd.query_hostapis(info['hostapi'])['name']})"
-
-
 def countdown(seconds, what):
     for left in range(int(seconds), 0, -1):
         print(f"\r{what} in {left} s ", end='', flush=True)
@@ -71,18 +66,18 @@ def countdown(seconds, what):
     print(f"\r{what} now{' ' * 10}", flush=True)
 
 
-def play(sd, audio, sr, device):
+def play(audio, sr, device, player):
     """Play to the end, or until Ctrl-C. Returns the seconds played and the
-    audio settings read half a second in, this program's stream included."""
+    audio settings read half a second in, the playing stream included."""
     t0 = time.time()
     during = None
+    playback = audio_state.Playback(audio, sr, device, player).start()
     try:
-        sd.play(audio.astype(np.float32), sr, device=device)
         time.sleep(0.5)
-        during = audio_state.read(os.getpid())
-        sd.wait()
+        during = audio_state.read(playback.pid)
+        playback.wait()
     except KeyboardInterrupt:
-        sd.stop()
+        playback.stop()
         print("stopped")
 
     return time.time() - t0, during
@@ -142,7 +137,11 @@ def main():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--list-devices', action='store_true', help='list audio devices and exit')
     p.add_argument('--output-device', default=None, type=audio_state.output_device,
-                   help='sounddevice output device, index or name (default: the system one)')
+                   help='with paplay: a sink name or number from --list-devices; with '
+                        'sounddevice: a device index or name (default: the system output)')
+    p.add_argument('--player', choices=audio_state.PLAYERS, default='auto',
+                   help="'auto': paplay on Linux (through the sound server, like the "
+                        "system's own sounds), else sounddevice")
     p.add_argument('--room', type=float, metavar='S',
                    help='play nothing for S seconds: time a reading of the room')
     p.add_argument('--seconds', type=float, default=60.0,
@@ -160,14 +159,11 @@ def main():
     p.add_argument('--note', default='', help='speaker, volume settings, distance, room...')
     args = p.parse_args()
 
-    import sounddevice as sd
-
     if args.list_devices:
-        print(sd.query_devices())
-        print(f"\ndefault output: {device_name(sd, None)}")
+        print(audio_state.list_outputs(args.player))
         return
     device = args.output_device
-    dev = device_name(sd, device)
+    dev = audio_state.check_output(device, PLAYBACK_SR, player=args.player)
 
     before = audio_state.read()
     if args.room:
@@ -208,7 +204,7 @@ def main():
     audio_check(before, False, 'before')
 
     countdown(args.countdown, 'playback starts')
-    played, during = play(sd, audio, sr, device)
+    played, during = play(audio, sr, device, args.player)
     after = audio_state.read()
     print(f"played {played:.0f} s")
     if during is not None:

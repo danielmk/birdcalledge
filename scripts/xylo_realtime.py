@@ -227,8 +227,9 @@ def prepare(args):
     if play:
         # a device that cannot play this fails here, not in the player thread
         # after the session has started
+        meta['play']['player'] = audio_state.player_choice(args.player)
         meta['play']['output_device_name'] = audio_state.check_output(
-            args.output_device, play[2])
+            args.output_device, play[2], player=args.player)
         print(f"playing on {meta['play']['output_device_name']}", flush=True)
     meta['audio'] = {'before': audio_state.read()}
     print(f"audio: {audio_state.summary(meta['audio']['before'])}", flush=True)
@@ -249,16 +250,15 @@ def start_player(play, s, args):
     """Play the audio after --lead seconds, logging when it starts and ends."""
     if not play:
         return None
-    import sounddevice as sd
-
     def run():
         time.sleep(args.lead)
         s.events['play_start'] = s.now()
         try:
-            sd.play(play[1], play[2], device=args.output_device)
+            playback = audio_state.Playback(play[1], play[2], args.output_device,
+                                            args.player).start()
             time.sleep(0.5)
-            s.meta['audio']['during'] = audio_state.read(os.getpid())
-            sd.wait()
+            s.meta['audio']['during'] = audio_state.read(playback.pid)
+            playback.wait()
         except Exception as e:
             # kept in the session file, and loud: a session without its sound
             # must not pass for one with it
@@ -689,8 +689,12 @@ def main():
     p.add_argument('--lead', type=float, default=30.0,
                    help='s of quiet before playback (idle power, baseline alarms)')
     p.add_argument('--tail', type=float, default=10.0, help='s after playback')
+    p.add_argument('--player', choices=audio_state.PLAYERS, default='auto',
+                   help="'auto': paplay on Linux (through the sound server, like the "
+                        "system's own sounds), else sounddevice")
     p.add_argument('--output-device', default=None, type=audio_state.output_device,
-                   help='sounddevice output device (index or name)')
+                   help='with paplay: a sink name or number (play_level.py --list-devices); '
+                        'with sounddevice: a device index or name')
     p.add_argument('--afe', action='store_true',
                    help='record the front end (microphone -> 16 spike channels) '
                         'instead of running the network')

@@ -21,6 +21,7 @@ On Windows nothing is read (no command-line access to the mixer without extra
 packages); the state says so.
 """
 
+import os
 import platform
 import re
 import shutil
@@ -41,20 +42,124 @@ def run(*cmd):
 
 
 def output_device(value):
-    """An output device as given on the command line: a number is the device
-    index; anything else is matched against device names by sounddevice. As
-    a string, '0' would match every device with a 0 in its name."""
+    """An output device as given on the command line. For the sounddevice
+    player a number is the device index and anything else is matched against
+    device names (as a string, '0' would match every name with a 0 in it);
+    for paplay it is a sink name or number as pactl lists them."""
     return int(value) if str(value).strip().isdigit() else value
 
 
-def check_output(device, samplerate, channels=1):
-    """Fail now, before a session starts, if this device cannot play this."""
+PLAYERS = ('auto', 'paplay', 'sounddevice')
+
+
+def player_choice(player='auto'):
+    """'auto' plays through the sound server's own client, paplay, on Linux
+    where there is one -- the path the system's own sounds take. The Python
+    audio library from conda-forge brings its own ALSA, which sees only the
+    raw sound cards and not the sound server, so the output the system uses
+    may be missing or held by the server. Elsewhere: sounddevice."""
+    if player != 'auto':
+        return player
+    return 'paplay' if platform.system() == 'Linux' and shutil.which('paplay') else 'sounddevice'
+
+
+def list_outputs(player='auto'):
+    """The outputs a player can use, as text."""
+    if player_choice(player) == 'paplay':
+        return ((run('pactl', 'list', 'short', 'sinks') or '(pactl found no sinks)\n')
+                + f"default: {(run('pactl', 'get-default-sink') or '?').strip()}")
+    import sounddevice as sd
+    return f"{sd.query_devices()}\ndefault output: {sd.query_devices(None, 'output')['name']}"
+
+
+def check_output(device, samplerate, channels=1, player='auto'):
+    """Fail now, before a session starts, if the device cannot play this.
+    Returns the device's name for the logs."""
+    if player_choice(player) == 'paplay':
+        sinks = run('pactl', 'list', 'short', 'sinks')
+        if sinks is None:
+            raise RuntimeError("paplay: pactl cannot reach the sound server")
+        names = {}
+        for line in sinks.splitlines():
+            f = line.split('\t')
+            if len(f) > 1:
+                names[f[0]] = names[f[1]] = f[1]
+        sink = (run('pactl', 'get-default-sink') or '').strip() if device is None \
+            else names.get(str(device))
+        if not sink:
+            raise ValueError(f"paplay: no sink {device!r}; the sinks are:\n{sinks}")
+        return f"paplay -> {sink}"
     import sounddevice as sd
 
     sd.check_output_settings(device=device, samplerate=samplerate, channels=channels)
     info = sd.query_devices(device, 'output')
 
     return f"{info['index']}: {info['name']}"
+
+
+class Playback:
+    """Plays audio and can wait for it, stop it, and name the process whose
+    stream it is (for read(pid)). With paplay the audio goes through a
+    temporary WAV at full stream volume (--volume=65536, so a volume the
+    sound server remembered for paplay is not applied)."""
+
+    def __init__(self, audio, sr, device=None, player='auto'):
+        import numpy as np
+
+        self.player = player_choice(player)
+        self.audio = np.asarray(audio, np.float32)
+        self.sr, self.device = int(sr), device
+        if self.player == 'paplay' and device is not None:
+            # a sink number as pactl lists it, given to paplay by its name
+            self.device = check_output(device, sr, player='paplay').split('-> ', 1)[1]
+        self.proc = self.path = None
+
+    def start(self):
+        if self.player == 'paplay':
+            import tempfile
+            import soundfile as sf
+
+            fd, self.path = tempfile.mkstemp(suffix='.wav', prefix='birdcalledge_play_')
+            os.close(fd)
+            sf.write(self.path, self.audio, self.sr, subtype='FLOAT')
+            cmd = ['paplay', '--volume=65536']
+            if self.device is not None:
+                cmd.append(f'--device={self.device}')
+            self.proc = subprocess.Popen(cmd + [self.path], stderr=subprocess.PIPE, text=True)
+            self.pid = self.proc.pid
+        else:
+            import sounddevice as sd
+
+            sd.play(self.audio, self.sr, device=self.device)
+            self.pid = os.getpid()
+        return self
+
+    def wait(self):
+        try:
+            if self.player == 'paplay':
+                _, err = self.proc.communicate()
+                if self.proc.returncode not in (0, -15):     # -15: stopped by us
+                    raise RuntimeError(f"paplay exited with {self.proc.returncode}: {err.strip()}")
+            else:
+                import sounddevice as sd
+                sd.wait()
+        finally:
+            self.cleanup()
+
+    def stop(self):
+        if self.player == 'paplay':
+            if self.proc and self.proc.poll() is None:
+                self.proc.terminate()
+                self.proc.wait()
+        else:
+            import sounddevice as sd
+            sd.stop()
+        self.cleanup()
+
+    def cleanup(self):
+        if self.path and os.path.exists(self.path):
+            os.remove(self.path)
+        self.path = None
 
 
 def parse_volume(text):

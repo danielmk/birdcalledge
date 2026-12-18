@@ -46,32 +46,34 @@ pactl set-sink-mute @DEFAULT_SINK@ 0
 
 ## Which output device the scripts play on
 
-Device *numbers* (`--output-device 0`) are not stable: PortAudio numbers the
-devices afresh every time a script starts, so a USB device plugging in (the
-dev kit), an HDMI screen waking, or the sound server restarting shifts them.
-Low numbers on Linux are usually the raw hardware (`hw:0,0`): that bypasses
-the sound server, works only while the sound server is not using the card,
-and ignores the system volume.
+On Linux the scripts play through `paplay`, the sound server's own client --
+the path the system's own sounds take (`--player auto`, the default). The
+Python audio library from conda-forge (`--player sounddevice`) brings its own
+ALSA and on the dev kit's PC sees only the NVIDIA card's HDMI/DisplayPort
+outputs: not the sound server, not the analog card with the aux jack.
 
-Play through the sound server by *name* instead, and choose the jack there:
+`--output-device` is then a sink, by name or by the number `pactl` gives it;
+without it, the default sink. Sink numbers can change when devices come and
+go, names do not:
 
 ```bash
-python scripts/play_level.py --list-devices      # look for 'pulse' or 'pipewire'
-pactl set-default-sink <the analog output, from 'pactl list short sinks'>
+python scripts/play_level.py --list-devices      # the sinks, and the default
+pactl set-default-sink <the analog output's name>
 pactl set-sink-port @DEFAULT_SINK@ analog-output-headphones   # the aux jack
-python scripts/play_level.py --output-device pulse
-python scripts/xylo_realtime.py ... --output-device pulse
+python scripts/play_level.py                     # plays on the default sink
+python scripts/xylo_realtime.py ... --output-device <sink name>   # or pinned
 ```
 
-A name is matched as part of a device's name, case ignored, and must match
-one device only. The volume settings above then all apply, and the scripts'
-audio log shows our stream (it says "stream not found" when a raw hardware
-device was used).
+The port name varies between cards; `pactl list sinks` lists them under
+*Ports*. paplay plays at full stream volume (`--volume=65536`), so the level
+is set by the output volume above and the speaker's knob. A device that does
+not exist fails before a session starts.
 
 ## Our stream's volume
 
 The sound server remembers a volume for each program, so Python's stream can
-start below 100 %. While something is playing (e.g. `play_level.py`):
+start below 100 % (paplay is started at 100 %, so this matters only with
+`--player sounddevice`). While something is playing (e.g. `play_level.py`):
 
 ```bash
 pactl list sink-inputs | grep -E "Sink Input|application.name|Volume:|Mute:"
