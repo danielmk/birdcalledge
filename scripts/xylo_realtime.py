@@ -419,9 +419,11 @@ def audio_report(meta):
               f"{audio_state.summary(audio['before'])} -> {audio_state.summary(audio['after'])}")
 
 
-def report(path, args):
+def report(path, args, per_call_out=None):
     """Power, and agreement with the simulation for a played annotated recording.
-    Returns a one-row summary for the sweep table."""
+    Returns a one-row summary for the sweep table. With per_call_out (a list),
+    each played call's level and whether chip and simulation found it are
+    appended to it as a table (used by fig_5_deployment.py)."""
     d = np.load(path, allow_pickle=True)
     meta = json.loads(str(d['meta']))
     if meta.get('afe'):
@@ -536,6 +538,8 @@ def report(path, args):
         print(f"\ncalls at the microphone (calibrated to {meta['spl_cal']['spl_db']} dB SPL "
               f"for {meta['spl_cal']['cal_dbfs']} dBFS):")
         print(per_call.round(1).to_string(index=False))
+        if per_call_out is not None:
+            per_call_out.append(per_call.assign(session=path.stem, file=play['file']))
         summary |= {'call_dB_SPL_median': float(np.median(spl)),
                     'call_dB_SPL_min': float(spl.min()), 'call_dB_SPL_max': float(spl.max())}
 

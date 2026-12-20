@@ -49,6 +49,7 @@ the network's saved traces (evaluate_annotated.py), and the per-call SNR table.
 
     python scripts/compare_birdnet_annotated.py
     python scripts/compare_birdnet_annotated.py --hop 3      # BirdNET's default windows
+    python scripts/compare_birdnet_annotated.py --threshold 1.126   # with v18's operating point
 """
 
 import argparse
@@ -185,6 +186,9 @@ def main():
     p.add_argument('--merge', type=float, default=0.5)
     p.add_argument('--audible', type=float, default=21.0, help='dataset SNR, dB')
     p.add_argument('--bout-gap', type=float, default=60.0)
+    p.add_argument('--threshold', type=float, action='append', default=[],
+                   help='a network threshold to add to the sweep, such as the operating '
+                        'threshold (xylo_deploy.THRESHOLD); repeatable')
     p.add_argument('--snr', type=Path, default=out_dir / 'annotated_v14_2500_call_snr.csv')
     p.add_argument('--queue', type=Path, default=ev.data_dir / 'annotation_queue.csv')
     p.add_argument('--annotations', default=str(ev.data_dir / 'annotations'))
@@ -228,7 +232,7 @@ def main():
           f"BirdNET {meta['model']} ({meta['label']}), 3 s windows at a {args.hop:g} s hop")
 
     bn_th = np.unique(np.r_[np.arange(0.01, 1.0, 0.01), 0.5, 0.8])
-    net_th = np.round(np.arange(0.5, 3.01, 0.02), 2)
+    net_th = np.unique(np.r_[np.round(np.arange(0.5, 3.01, 0.02), 2), args.threshold])
     c_bn, f_bn = sweep('BirdNET', lambda r, th: birdnet_stretches(r['starts'], r['scores'],
                                                                   th, segment),
                        bn_th, recs, args)

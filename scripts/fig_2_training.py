@@ -1,14 +1,13 @@
 # -*- coding: utf-8 -*-
 """
-Figure 2. How the final model (v16) learned, measured on the held-out tune
+Figure 2. How the final model (v18) learned, measured on the held-out tune
 fold (four sites none of the training clips came from).
 
   a  training loss per epoch
   b  held-out ROC AUC
   c  held-out balanced accuracy at the best threshold
-  d  that best threshold; it stays near the trained threshold 1.0, which is the
-     operating threshold on the annotated recordings (the epoch-2500 value,
-     1.119, is marked for reference)
+  d  that best threshold; it stays near the trained threshold 1.0. Its value
+     at epoch 2500, 1.126, is the operating threshold of every later figure
 
 The held-out measurements are on streams: the 3456 tune clips joined into
 streams of 8 and run from rest, each clip scored by its peak readout
@@ -16,11 +15,14 @@ streams of 8 and run from rest, each clip scored by its peak readout
 25 epochs during training.
 
 Quantisation-aware training ramps the weights from float to the chip's integer
-grid over epochs 0-1500 (shaded) and holds them there to epoch 2500.
+grid over epochs 0-1500 (shaded) and holds them there to epoch 2500. From
+epoch 1500 the network also runs in the chip's integer arithmetic (its states,
+bit-shift decays and one-step hidden delay), so the trained network and the
+chip's simulator XyloSim give the same readout at every step.
 
 Reads:
-  data/loss/synnetqatv16_stitch4_history.json   held-out entries
-  data/loss/synnetqatv16_stitch4_loss.npy
+  data/loss/synnetqatv18_stitch4_history.json   held-out entries
+  data/loss/synnetqatv18_stitch4_loss.npy
 
     python scripts/fig_2_training.py
 """
@@ -54,6 +56,9 @@ def qat_shade(ax, label=False):
     if label:
         ax.text(QAT_END / 2, 1.0, 'quantisation ramp', transform=ax.get_xaxis_transform(),
                 ha='center', va='top', fontsize=fs.FONT - 2, color=C['muted'])
+        ax.text((QAT_END + 2500) / 2, 1.0, 'chip\narithmetic',
+                transform=ax.get_xaxis_transform(), ha='center', va='top',
+                fontsize=fs.FONT - 2, color=C['muted'], linespacing=1.1)
 
 
 def main():
@@ -73,7 +78,7 @@ def main():
     ax.set_yscale('log')
     ax.set_ylim(0.07, 6)
     ax.set_ylabel('training loss')
-    ax.text(2450, 3.5, 'thin: per epoch\nthick: 50-epoch mean', ha='right', va='top',
+    ax.text(2450, 1.6, 'thin: per epoch\nthick: 50-epoch mean', ha='right', va='top',
             fontsize=fs.FONT - 2, color=C['muted'])
 
     rows = [('auc', 'held-out ROC AUC', (0.45, 1.0)),
@@ -86,14 +91,14 @@ def main():
         ax.set_ylim(*ylim)
 
     ax = axes[3]
-    ax.axhline(fs.THRESHOLD, color=C['line'], lw=0.6, ls=':')
+    ax.axhline(fs.TRAINED_THRESHOLD, color=C['line'], lw=0.6, ls=':')
     thr = h['best_threshold'][-1]
     ax.plot(h['epoch'][-1], thr, 'o', ms=5, mfc='white', mec=C['net'], mew=1.3, zorder=4,
             clip_on=False)
-    ax.annotate(f'epoch 2500: {thr:.3f}', (h['epoch'][-1], thr), xytext=(2450, 1.75),
+    ax.annotate(f'epoch 2500: {thr:.3f}\n(operating threshold)', (h['epoch'][-1], thr), xytext=(2450, 1.75),
                 ha='right', fontsize=fs.FONT - 2, color=C['text'],
                 arrowprops=dict(arrowstyle='-', color=C['muted'], lw=0.5))
-    ax.text(60, 0.1, f'dotted: threshold {fs.THRESHOLD:.1f} (trained, operating)',
+    ax.text(60, 0.1, f'dotted: threshold {fs.TRAINED_THRESHOLD:.1f} (trained)',
             fontsize=fs.FONT - 2, color=C['muted'])
 
     for ax, letter in zip(axes, 'abcd'):

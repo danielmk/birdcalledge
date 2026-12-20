@@ -14,7 +14,7 @@ Figure 1. The detector and how it was trained.
   c  the network at work on 40 s of a held-out field recording (YACHOOP):
      spectrogram with the hand-marked calls, AFE input, the spikes of every
      hidden layer, and the readout as the chip runs it: a spiking neuron at
-     threshold 1.0 that fires and subtracts the threshold, drawn as its
+     the operating threshold 1.126 that fires and subtracts it, drawn as its
      potential (each spike shown as the crossing and the reset) and its
      spikes. Alarms are its spike bursts, merged and matched to the calls by
      the rule of evaluate_annotated.py
@@ -23,12 +23,12 @@ Panel c needs the network's activity, which is the one thing here that comes
 from running the network. It is computed once and saved; the figure reads the
 saved file:
 
-    python scripts/fig_1_architecture.py --compute-activity   # once, runs v16
+    python scripts/fig_1_architecture.py --compute-activity   # once, runs v18
     python scripts/fig_1_architecture.py
 
 Reads:
-  data/figures/source/activity_<v16>_<recording>_<start>.npz  (--compute-activity)
-  data/evaluation/annotated_<v16>_trace.npz   to pick the window
+  data/figures/source/activity_<v18>_<recording>_<start>.npz  (--compute-activity)
+  data/evaluation/annotated_<v18>_trace.npz   to pick the window
   data/annotations/, data/audio_cache/ (the AFE raster), the recording's audio
 """
 
@@ -67,7 +67,7 @@ def pick_start():
 
 
 def compute_activity(start):
-    """Run v16 from rest to the end of the window and save what panel c shows."""
+    """Run v18 from rest to the end of the window and save what panel c shows."""
     import soundfile as sf
     import torch
     from scipy.signal import spectrogram
@@ -89,7 +89,7 @@ def compute_activity(start):
     full = y[0, :, 0].numpy()
     layers = [k for k in rec if k.endswith('_neurons') and k != 'out_neurons']
 
-    # the readout as the chip runs it: a spiking neuron with threshold 1.0
+    # the readout as the chip runs it: a spiking neuron at the operating threshold
     # that resets when it fires (the hidden layers are identical either way)
     snet = birdcalledge.nets.load_trained(ev.ckpt_dir / fs.NET, output='spikes',
                                           threshold_out=fs.THRESHOLD)
@@ -288,7 +288,7 @@ def panel_pipeline(ax, ex):
            lw=0.35)
     v.axhline(fs.THRESHOLD, color=C['muted'], lw=0.6, ls=(0, (2, 1.5)))
     v.set_xlim(0, dur)
-    v.text(dur, fs.THRESHOLD, f'threshold {fs.THRESHOLD:.1f}', fontsize=fs.FONT - 2,
+    v.text(dur, fs.THRESHOLD, f'threshold {fs.THRESHOLD:g}', fontsize=fs.FONT - 2,
            color=C['muted'], va='bottom', ha='right')
     sk = inset(ax, 0.69, mid - 0.37, 0.19, 0.08)
     sk.vlines(np.flatnonzero(ex.spikes) * ex.dt, 0, 1, color=C['text'], lw=0.5)
@@ -414,7 +414,7 @@ def panel_activity(fig, spec, d):
     ax.set_ylabel('readout', rotation=0, ha='right', va='center')
     n_hit = sum(1 for *_, fa in vis if not fa)
     n_false = sum(1 for *_, fa in vis if fa)
-    ax.text(1.005, 1.0, f'- - threshold {th:.1f}', transform=ax.transAxes, va='top',
+    ax.text(1.005, 1.0, f'- - threshold {th:g}', transform=ax.transAxes, va='top',
             fontsize=fs.FONT - 2, color=C['muted'])
     ax.text(1.005, 0.68, f'■ alarm on a call ({n_hit})', transform=ax.transAxes, va='top',
             fontsize=fs.FONT - 2, color=C['found'])
@@ -447,7 +447,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--compute-activity', action='store_true',
-                   help='run v16 once over the example window and save its activity')
+                   help='run v18 once over the example window and save its activity')
     p.add_argument('--start', type=float, help='window start in s (default: picked)')
     args = p.parse_args()
     start = args.start if args.start is not None else pick_start()

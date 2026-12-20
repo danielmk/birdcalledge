@@ -8,7 +8,7 @@ drawing program and the journal's font check passes.
 
 Colours are fixed per entity and never change between figures:
 
-  v16 (final model)      blue    #257de0
+  v18 (final model)      blue    #257de0
   BirdNET                orange  #f47230
 
 and per outcome, where a figure shows what happened to a call:
@@ -38,20 +38,23 @@ OUT = DATA / 'figures'
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-#: the final model: v16, the 128-wide first layer that fits XyloAudio 3
-RUN = 'synnetqatv16_stitch4'
+#: the final model: v18, the 128-wide first layer that fits XyloAudio 3,
+#: trained in the chip's own arithmetic (bit-exact with XyloSim)
+RUN = 'synnetqatv18_stitch4'
 NET = f'{RUN}_epoch_2500.pt'
-NAME = 'v16'
+NAME = 'v18'
 #: its field evaluation (evaluate_annotated.py)
 ANNOTATED = EVAL / f'annotated_{Path(NET).stem}.csv'
 
-#: the operating threshold: the readout threshold the network was trained and
-#: quantised at, which is what the chip runs (an output spike is an alarm)
-THRESHOLD = 1.0
+#: the operating threshold (xylo_deploy.THRESHOLD): the tune-fold stream
+#: threshold with the best balanced accuracy at epoch 2500 of v18 (run
+#: history). The chip runs it as readout threshold 851 at scale 755.149, and
+#: the readout fires and resets there, so an output spike is an alarm
+THRESHOLD = 1.126
 
-#: the tune-fold stream threshold with the best balanced accuracy at epoch 2500
-#: of v16 (run history); shown for reference where thresholds are swept
-TUNE_THRESHOLD = 1.119
+#: the readout threshold the network was trained at; shown for reference
+#: where thresholds are swept
+TRAINED_THRESHOLD = 1.0
 
 #: the matching rule of evaluate_annotated.py: an alarm finds a call when it
 #: starts between EARLY s before the call and LATE s after it ends; alarms

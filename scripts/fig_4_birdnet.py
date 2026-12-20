@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-Figure 4. BirdNET and the final model (v16) on the same 24 hand-annotated
+Figure 4. BirdNET and the final model (v18) on the same 24 hand-annotated
 field recordings (2.80 h, 712 calls; the test fold).
 
 BirdNET 3.0 scores 3 s windows at a 1 s hop, which is how it was run. To
-compare like with like, v16 is scored on the same windows (its peak readout in
+compare like with like, v18 is scored on the same windows (its peak readout in
 each); its own 5 ms resolution is drawn dashed. Each curve sweeps the
 detector's threshold.
 
@@ -12,11 +12,11 @@ detector's threshold.
   b  the same for audible calls only (call SNR >= 21 dB)
   c  the same for calling bouts (calls less than 60 s apart)
 
-Open circles mark BirdNET's usual cutoff 0.8 and v16's operating threshold
-1.0; the dotted line is 10 false alarms per hour.
+Open circles mark BirdNET's usual cutoff 0.8 and v18's operating threshold
+1.126; the dotted line is 10 false alarms per hour.
 
 Reads only saved results:
-  data/evaluation/compare_birdnet3.0_hop1_vs_<v16>.csv   (compare_birdnet_annotated.py)
+  data/evaluation/compare_birdnet3.0_hop1_vs_<v18>.csv   (compare_birdnet_annotated.py)
 
     python scripts/fig_4_birdnet.py
     python scripts/fig_4_birdnet.py --hop 3     # BirdNET's default 3 s hop, for the methods
@@ -61,7 +61,7 @@ def panel_birdnet(axes, curves):
     axes[2].legend(loc='lower right', handlelength=2.0, frameon=True, facecolor='white',
                    edgecolor='none', framealpha=1.0)
     axes[2].text(10, 0.75, ' 10/h', fontsize=fs.FONT - 2, color=C['muted'])
-    axes[1].text(0.98, 0.03, f'open circles: BirdNET 0.8, {fs.NAME} {fs.THRESHOLD:.1f}',
+    axes[1].text(0.98, 0.03, f'open circles: BirdNET 0.8, {fs.NAME} {fs.THRESHOLD:g}',
                  transform=axes[1].transAxes, ha='right', fontsize=fs.FONT - 2,
                  color=C['muted'])
 

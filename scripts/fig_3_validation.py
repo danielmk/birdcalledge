@@ -5,11 +5,11 @@ Figure 3. The final model on the 24 hand-annotated field recordings
 in training or tuning). BirdNET on the same recordings is figure 4.
 
   a  calls found against false alarms per hour as the readout threshold is
-     swept, at the network's own 5 ms resolution; the trained
-     threshold 1.0 (operating point) and the tune-fold threshold 1.119 marked
+     swept, at the network's own 5 ms resolution; the operating threshold
+     1.126 (the tune fold's best) and the trained threshold 1.0 marked
   b  share of calls found by how far each call stands above the noise
-  c  per site, at threshold 1.0: calls found and false alarms per hour
-  d  detection latency at threshold 1.0: for each call found, the start of
+  c  per site, at threshold 1.126: calls found and false alarms per hour
+  d  detection latency at threshold 1.126: for each call found, the start of
      the first alarm that finds it minus the call's hand-marked start, with
      the length of the same calls for comparison. An alarm only counts up to
      1 s after the call ends (the matching rule), so later alarms are misses,
@@ -17,8 +17,8 @@ in training or tuning). BirdNET on the same recordings is figure 4.
      chip adds (figure 5)
 
 Reads only saved results:
-  data/evaluation/annotated_<v16>.csv                            (evaluate_annotated.py)
-  data/evaluation/annotated_<v16>_trace.npz                     (evaluate_annotated.py)
+  data/evaluation/annotated_<v18>.csv                            (evaluate_annotated.py)
+  data/evaluation/annotated_<v18>_trace.npz                     (evaluate_annotated.py)
   data/evaluation/annotated_v14_2500_call_snr.csv  per-call SNR (snr_ds; a property of
                                                    the call, not of v14)
   data/annotations/      the hand annotations
@@ -50,7 +50,7 @@ def sweep_curve(csv, ckpt):
 
 
 def per_call_found(threshold):
-    """Whether v16 finds each call at this threshold, with its SNR, site, length
+    """Whether v18 finds each call at this threshold, with its SNR, site, length
     and, if found, its latency (first finding alarm's start minus call start)."""
     import evaluate_annotated as ev
     from birdcalledge import annotation
@@ -80,14 +80,14 @@ def per_call_found(threshold):
 def panel_sweep(ax, net):
     cv = net.sort_values('threshold')
     ax.plot(cv.fa_h, cv.recall, color=C['net'], lw=1.4, marker='o', ms=2.2, zorder=3)
-    tp = net[np.isclose(net.threshold, fs.TUNE_THRESHOLD)].iloc[0]
+    tp = net[np.isclose(net.threshold, fs.TRAINED_THRESHOLD)].iloc[0]
     ax.plot(tp.fa_h, tp.recall, 'D', ms=3.5, mfc='white', mec=C['net'], mew=1.0, zorder=4)
-    ax.annotate(f'tune-fold {fs.TUNE_THRESHOLD:g}', (tp.fa_h, tp.recall), xytext=(-5, 0),
+    ax.annotate(f'{fs.TRAINED_THRESHOLD:.1f} (trained)', (tp.fa_h, tp.recall), xytext=(-5, 0),
                 textcoords='offset points', ha='right', va='center',
                 fontsize=fs.FONT - 2, color=C['muted'])
     pt = net[np.isclose(net.threshold, fs.THRESHOLD)].iloc[0]
     ax.plot(pt.fa_h, pt.recall, 'o', ms=6, mfc='white', mec=C['net'], mew=1.4, zorder=4)
-    ax.annotate(f'threshold {fs.THRESHOLD:.1f} (as trained):\n'
+    ax.annotate(f'threshold {fs.THRESHOLD:g} (operating):\n'
                 f'{pt.recall:.1%} found, {pt.fa_h:.0f} false alarms/h',
                 (pt.fa_h, pt.recall), xytext=(0.58, 0.04), textcoords='axes fraction',
                 ha='left', va='bottom', fontsize=fs.FONT - 1, color=C['text'],
@@ -126,7 +126,7 @@ def panel_snr(ax, calls):
     ax.set_ylim(0, 1.13)
     ax.set_yticks([0, 0.2, 0.4, 0.6, 0.8, 1.0])
     ax.set_ylabel('share of calls found')
-    ax.set_title(f'field calls by loudness, {fs.NAME} at {fs.THRESHOLD:.1f}',
+    ax.set_title(f'field calls by loudness, {fs.NAME} at {fs.THRESHOLD:g}',
                  color=C['muted'], fontsize=fs.FONT - 1)
 
     ax.set_xlabel('call SNR (dB)')
@@ -162,7 +162,7 @@ def panel_sites(ax_r, ax_f, csv):
     ax_f.set_xticklabels(['0', '10', '1000'])
     ax_r.set_xticks([0, 0.5, 1])
     ax_r.set_xticklabels(['0', '0.5', '1'])
-    ax_r.set_title(f'per site, {fs.NAME} at {fs.THRESHOLD:.1f} (dots: recordings)',
+    ax_r.set_title(f'per site, {fs.NAME} at {fs.THRESHOLD:g} (dots: recordings)',
                    color=C['muted'], fontsize=fs.FONT - 1)
 
 
@@ -184,7 +184,7 @@ def panel_latency(ax, calls):
     ax.set_xlabel('time after call start (s)')
     ax.set_ylabel(f'calls found (n = {len(lat)})')
     ax.legend(loc='center right', bbox_to_anchor=(1.0, 0.55), handlelength=1.4)
-    ax.set_title(f'detection latency, {fs.NAME} at {fs.THRESHOLD:.1f}', color=C['muted'],
+    ax.set_title(f'detection latency, {fs.NAME} at {fs.THRESHOLD:g}', color=C['muted'],
                  fontsize=fs.FONT - 1)
     return med, before
 
