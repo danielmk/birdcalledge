@@ -34,7 +34,7 @@ TORCH_VERSION=2.14.1          # CPU build; the chip, not torch, does the work he
 SAMNA_VERSION=0.48.6          # rockpool's xylo extra needs >= 0.48.6
 ROCKPOOL_URL=https://github.com/danielmk/rockpool.git
 ROCKPOOL_BRANCH=feature/qat
-ROCKPOOL_MIN_COMMIT=3f8f2649  # "Keep the SynNetQAT quantization state in the state dict"
+ROCKPOOL_MIN_COMMIT=d4d07379  # "Train SynNetQAT in the Xylo chip's own arithmetic (qat_chip_dynamics)"
 
 while getopts "n:r:fh" opt; do
     case $opt in
@@ -130,7 +130,7 @@ except ValueError as err:          # the network, not the environment
     dep, ckpt = None, None
 if dep is not None:
     got = (dep.meta['threshold_out_int'], dep.settle_steps)
-    want = (668, 2560)            # what the Windows environment gives for v16
+    want = (851, 2560)            # what the Windows environment gives for v18 at 1.126
     print(f"{xd.CHECKPOINT}: readout threshold {got[0]} on the chip, "
           f"{got[1]} settle steps", "-- matches Windows" if got == want else
           f"-- DIFFERS from Windows {want}")

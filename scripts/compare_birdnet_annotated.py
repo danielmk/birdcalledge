@@ -176,7 +176,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--birdnet', type=Path, default=out_dir / 'birdnet_3.0_annotated.npz')
-    p.add_argument('--checkpoint', default='synnetqatv16_stitch4_epoch_2500.pt')
+    p.add_argument('--checkpoint', default='synnetqatv18_stitch4_epoch_2500.pt')
     p.add_argument('--name', help='the network\'s label; default the vNN in the checkpoint name')
     p.add_argument('--hop', type=float, default=1.0,
                    help='BirdNET window hop to use: 1 (as run) or 3 (its default)')

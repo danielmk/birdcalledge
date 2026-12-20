@@ -39,7 +39,13 @@ data_dir = Path(__file__).parent.parent / 'data'
 ckpt_dir = data_dir / 'checkpoints'
 out_dir = data_dir / 'xylo'
 
-CHECKPOINT = 'synnetqatv16_stitch4_epoch_2500.pt'
+# v18: v16's recipe trained in the chip's own arithmetic (qat_chip_dynamics),
+# so the training network and XyloSim give the same readout at every step.
+CHECKPOINT = 'synnetqatv18_stitch4_epoch_2500.pt'
+# Its operating threshold, chosen as v16's 1.119 was: the held-out (tune fold)
+# stream threshold with the best balanced accuracy at the checkpoint's step,
+# from the run's history -- measured in the chip's arithmetic.
+THRESHOLD = 1.126
 NEVER = 2 ** 15 - 1          # a readout threshold the potential cannot reach
 
 
@@ -79,7 +85,7 @@ class Deployment:
         return config
 
 
-def deployment(checkpoint=CHECKPOINT, threshold=1.0, method='global_quantize'):
+def deployment(checkpoint=CHECKPOINT, threshold=THRESHOLD, method='global_quantize'):
     """Map and quantize a checkpoint as it will run on the chip."""
     import rockpool.transform.quantize_methods as q
     from rockpool.devices.xylo.syns65302 import mapper
@@ -94,7 +100,22 @@ def deployment(checkpoint=CHECKPOINT, threshold=1.0, method='global_quantize'):
     spec.update(quant)
 
     check_spec(spec)
-    scale_out = float(np.asarray(quant['threshold_out']).ravel()[0]) / threshold
+    # The readout's integer units per readout unit: the factor the QAT network
+    # put its readout weights on the int8 grid with, not the rounded threshold
+    # (755 for v18 where the factor is 755.149). With it the chip's integer
+    # readout divided by scale_out is the training network's readout exactly,
+    # and the chip's integer threshold -- the smallest integer at or above
+    # threshold * scale_out -- makes the same decision as the training network
+    # at every step, since a readout of v integer units reaches threshold
+    # exactly when v >= threshold * scale_out.
+    lin = [m for k, m in net.seq.modules().items() if k.endswith('_linear')]
+    scale_out = float(net.compute_output_scale(lin))
+    w_out = lin[-1].weight.detach().numpy()
+    if not np.array_equal(np.clip(np.round(w_out * scale_out), -127, 127),
+                          np.asarray(spec['weights_out']).reshape(w_out.shape)):
+        raise ValueError("the quantized readout weights are not on the QAT network's grid")
+    th_out = np.asarray(spec['threshold_out'])
+    spec['threshold_out'] = np.full_like(th_out, int(np.ceil(threshold * scale_out - 1e-6)))
     if np.abs(np.asarray(spec['bias_out'])).max() > 0:
         # global_quantize scales bias_out by the hidden factor, not the readout one
         raise ValueError("readout bias is non-zero; global_quantize scales it wrongly")
@@ -107,7 +128,7 @@ def deployment(checkpoint=CHECKPOINT, threshold=1.0, method='global_quantize'):
 
     meta = {
         'checkpoint': checkpoint, 'threshold': threshold, 'quantize': method,
-        'scale_out': scale_out, 'threshold_out_int': int(round(scale_out * threshold)),
+        'scale_out': scale_out, 'threshold_out_int': int(np.asarray(spec['threshold_out']).ravel()[0]),
         'threshold_hidden_int': np.unique(np.asarray(spec['threshold'])).tolist(),
         'max_dash': float(max(dashes)), 'settle_steps': settle, 'dt': net.dt,
         'git': git_commit(), 'versions': versions(),

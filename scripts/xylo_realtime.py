@@ -77,6 +77,12 @@ tools check this and put a number on it:
    front end's gain are not calibrated, so the meter's reading stays the
    absolute number for the paper.
 
+The system's audio settings -- output volume and mute, this program's stream
+volume, the sound card's mixer -- are read before, during and after each
+session (audio_state.py) and kept in the session's meta['audio']; anything
+off is printed at the start and in the report. Our scripts set only the
+digital --gain; everything after it is outside them.
+
 3. A level sweep (--gains): the same playback at several gains, one session
    each, with a summary table across them -- detection (or front-end
    agreement, with --afe) against the level at the microphone.
@@ -87,6 +93,7 @@ tools check this and put a number on it:
 
 import argparse
 import json
+import os
 import sys
 import threading
 import time
@@ -98,6 +105,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent.parent))
 sys.path.insert(0, str(Path(__file__).parent))
 
+import audio_state
 import xylo_deploy as xd
 
 RAILS = ('io_power', 'analog_power', 'digital_power')
@@ -115,9 +123,8 @@ def band_dbfs(audio, sr, band=CALL_BAND):
     return 20 * np.log10(np.sqrt(np.mean(y ** 2)) + 1e-12)
 
 
-def make_cal(path, dbfs=-20.0, seconds=60.0, sr=PLAYBACK_SR, band=CALL_BAND):
-    """Pink noise in the call band at an RMS of dbfs."""
-    import soundfile as sf
+def cal_noise(dbfs=-20.0, seconds=60.0, sr=PLAYBACK_SR, band=CALL_BAND):
+    """Pink noise in the call band at an RMS of dbfs, the same every time."""
     from scipy.signal import butter, sosfiltfilt
 
     n = int(seconds * sr)
@@ -135,6 +142,15 @@ def make_cal(path, dbfs=-20.0, seconds=60.0, sr=PLAYBACK_SR, band=CALL_BAND):
     x[-len(ramp):] *= ramp[::-1]
     if np.abs(x).max() >= 1:
         raise ValueError(f"{dbfs} dBFS clips; choose a lower level")
+
+    return x
+
+
+def make_cal(path, dbfs=-20.0, seconds=60.0, sr=PLAYBACK_SR, band=CALL_BAND):
+    """Write the calibration noise to a file."""
+    import soundfile as sf
+
+    x = cal_noise(dbfs, seconds, sr, band)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     sf.write(str(path), x.astype(np.float32), int(sr), subtype='PCM_24')
@@ -208,6 +224,17 @@ def prepare(args):
                                        'gain_db': args.gain, 'lead_s': args.lead,
                                        'output_device': args.output_device},
     }
+    if play:
+        # a device that cannot play this fails here, not in the player thread
+        # after the session has started
+        meta['play']['player'] = audio_state.player_choice(args.player)
+        meta['play']['output_device_name'] = audio_state.check_output(
+            args.output_device, play[2], player=args.player)
+        print(f"playing on {meta['play']['output_device_name']}", flush=True)
+    meta['audio'] = {'before': audio_state.read()}
+    print(f"audio: {audio_state.summary(meta['audio']['before'])}", flush=True)
+    for w in audio_state.check(meta['audio']['before']) if play else []:
+        print(f"  WARNING: {w}", flush=True)
     kind = 'afe' if args.afe else 'realtime'
     if args.tag:
         tag = args.tag
@@ -223,12 +250,20 @@ def start_player(play, s, args):
     """Play the audio after --lead seconds, logging when it starts and ends."""
     if not play:
         return None
-    import sounddevice as sd
-
     def run():
         time.sleep(args.lead)
         s.events['play_start'] = s.now()
-        sd.play(play[1], play[2], device=args.output_device, blocking=True)
+        try:
+            playback = audio_state.Playback(play[1], play[2], args.output_device,
+                                            args.player).start()
+            time.sleep(0.5)
+            s.meta['audio']['during'] = audio_state.read(playback.pid)
+            playback.wait()
+        except Exception as e:
+            # kept in the session file, and loud: a session without its sound
+            # must not pass for one with it
+            s.events['play_error'] = repr(e)
+            print(f"\n*** PLAYBACK FAILED, nothing is playing: {e!r}\n", flush=True)
         s.events['play_end'] = s.now()
 
     player = threading.Thread(target=run, daemon=True)
@@ -291,8 +326,12 @@ def record(args):
     except KeyboardInterrupt:
         print("stopped by hand", flush=True)
     finally:
-        xm._power_monitor.stop_auto_power_measurement()
+        try:
+            xm._power_monitor.stop_auto_power_measurement()
+        except Exception as e:           # the board gone: still save what we have
+            print(f"could not stop the power measurement: {e!r}", flush=True)
         s.meta['ended'] = time.strftime('%Y-%m-%d %H:%M:%S')
+        s.meta['audio']['after'] = audio_state.read()
         s.save(path)
 
     steps = np.asarray(s.step)
@@ -326,6 +365,7 @@ def record_afe(args):
     raster = raster[0] if raster.ndim == 3 else raster
 
     meta['ended'] = time.strftime('%Y-%m-%d %H:%M:%S')
+    meta['audio']['after'] = audio_state.read()
     xd.save_npz(path, raster=raster.astype(np.int16),
                 meta=json.dumps(meta | {'events': s.events}))
     print(f"wrote {path}: {len(raster)} steps x {raster.shape[1]} channels, "
@@ -359,6 +399,26 @@ def call_levels(play, spl_cal, calls):
     return np.asarray(out)
 
 
+def audio_report(meta):
+    """The system audio settings the session played with, and what was off."""
+    err = meta.get('events', {}).get('play_error')
+    if err:
+        print(f"  *** PLAYBACK FAILED: nothing was played ({err}); the session has no sound")
+    audio = meta.get('audio')
+    if not audio:
+        print("  audio settings: not recorded (session from before audio_state.py)")
+        return
+    played = meta.get('play') is not None
+    during = audio.get('during')
+    print(f"  audio: {audio_state.summary(during or audio['before'])}")
+    for w in audio_state.check(during or audio['before'], playing=during is not None) \
+            if played else []:
+        print(f"  audio WARNING: {w}")
+    if 'after' in audio and audio_state.changed(audio['before'], audio['after']):
+        print(f"  audio WARNING: output volume or mute changed during the session: "
+              f"{audio_state.summary(audio['before'])} -> {audio_state.summary(audio['after'])}")
+
+
 def report(path, args):
     """Power, and agreement with the simulation for a played annotated recording.
     Returns a one-row summary for the sweep table."""
@@ -383,6 +443,7 @@ def report(path, args):
 
     print(f"\n{path.name}: {meta['checkpoint']}, threshold {meta['threshold']}, "
           f"{len(step)} steps = {t_chip[-1]:.0f} s of chip time")
+    audio_report(meta)
     print(f"  {np.sum(np.diff(d['step']) > 1)} gaps in the step count, "
           f"{np.sum(d['spike'])} output spikes")
 
@@ -498,6 +559,7 @@ def report_afe(d, meta, path, args):
     t = np.arange(len(raster)) * dt
     print(f"\n{path.name}: front end, normalisation {'on' if meta['dn_active'] else 'off'}, "
           f"{t[-1] + dt:.0f} s, {int(raster.sum())} events")
+    audio_report(meta)
     if 'play_start' not in events:
         rate = raster.sum(0) / (t[-1] + dt)
         print("events per s per channel:", np.round(rate, 1))
@@ -615,7 +677,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--checkpoint', default=xd.CHECKPOINT)
-    p.add_argument('--threshold', type=float, default=1.0)
+    p.add_argument('--threshold', type=float, default=xd.THRESHOLD)
     p.add_argument('--duration', type=float, default=120.0,
                    help='session length in s without --play')
     p.add_argument('--play', help='recording name (or path) to play through the speaker')
@@ -627,8 +689,12 @@ def main():
     p.add_argument('--lead', type=float, default=30.0,
                    help='s of quiet before playback (idle power, baseline alarms)')
     p.add_argument('--tail', type=float, default=10.0, help='s after playback')
-    p.add_argument('--output-device', default=None,
-                   help='sounddevice output device (index or name)')
+    p.add_argument('--player', choices=audio_state.PLAYERS, default='auto',
+                   help="'auto': paplay on Linux (through the sound server, like the "
+                        "system's own sounds), else sounddevice")
+    p.add_argument('--output-device', default=None, type=audio_state.output_device,
+                   help='with paplay: a sink name or number (play_level.py --list-devices); '
+                        'with sounddevice: a device index or name')
     p.add_argument('--afe', action='store_true',
                    help='record the front end (microphone -> 16 spike channels) '
                         'instead of running the network')

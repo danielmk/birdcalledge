@@ -44,6 +44,23 @@ class TrainingConfig:
     qat_enabled: bool = False
     qat_warmup: int = 0           # epochs over which qat_alpha ramps from 0 to 1; 0 means no ramp
     qat_quantize_decay: bool = False  # if True, also fake-quantize the dash (bitshift) decays during QAT
+    # Run the neurons in the chip's own arithmetic once qat_alpha is 1:
+    # integer states, floor-shift decays, and the one-step delay on hidden
+    # spikes (rockpool SynNetQAT.qat_chip_dynamics). Without it the network
+    # decays in floating point and passes spikes between layers within a step,
+    # and the deployed chip parts ways with it (XyloSim readout r ~0.83 on a
+    # field recording, about twice the time above threshold). With it the
+    # network reproduces XyloSim at every step. It needs the weights on the
+    # int8 grid, so during a qat_warmup ramp it switches on when alpha reaches 1.
+    qat_chip_dynamics: bool = False
+    # With resume: the base learning rate the restored optimizer's schedule
+    # starts from, instead of the one saved in its state. A run resumed after
+    # its anneal finished (lr at zero) to train on, e.g. a fine-tune in the
+    # chip's arithmetic, needs a schedule of its own and usually a lower peak.
+    # The optimizer's moment estimates still come from the checkpoint: a fresh
+    # optimizer's first step moves every weight by the full learning rate and
+    # set a converged v16 back from loss 0.11 to 0.54 in one step.
+    resume_lr: Optional[float] = None
     grad_clip: Optional[float] = None
     label_amplitude: float = 1.0
     checkpoint_every: int = 50
@@ -240,6 +257,18 @@ class TrainingConfig:
     # synnetqatv8_pretraining were all trained with it.
     halve_first_layer: bool = False
 
+    # Continue a run from checkpoint_path instead of only starting from its
+    # weights: the optimizer's moments, the step count, the learning-rate
+    # schedule and the batch sampler all pick up where that checkpoint was
+    # saved, so the run is the one a from-scratch run of this config would have
+    # been from that step on -- except for the neuron state carried between
+    # batches (reset_state=False), which starts from rest. The checkpoint holds
+    # the weights before its own epoch's update, so training resumes at that
+    # epoch. resume_history names the run whose loss and held-out history fill
+    # the steps before it, so the new run's curves start at zero.
+    resume: bool = False
+    resume_history: Optional[str] = None
+
     validate_every: int = 0              # 0 disables
     validate_dataset: str = 'dataset_split.h5'
     validate_group: str = 'test'
@@ -330,9 +359,15 @@ def train(cfg: TrainingConfig):
     from birdcalledge import nets
     nets.check_xylo_a3(net)
 
+    start_epoch, ckpt = 0, None
+    if cfg.resume and cfg.checkpoint_path is None:
+        raise ValueError("resume needs checkpoint_path")
     if cfg.checkpoint_path is not None:
         ckpt = torch.load(_CHECKPOINTS_DIR / cfg.checkpoint_path, map_location=device)
         net.load_state_dict(ckpt['model_state'])
+        if cfg.resume:
+            start_epoch = int(ckpt['epoch'])
+            print(f"resuming {cfg.checkpoint_path} at epoch {start_epoch}", flush=True)
     elif cfg.halve_first_layer:
         with torch.no_grad():
             net.seq['0_linear'].weight.data /= 2
@@ -341,6 +376,7 @@ def train(cfg: TrainingConfig):
     net.qat_enabled = cfg.qat_enabled
     net.qat_quantize_decay = cfg.qat_quantize_decay
     net.qat_alpha = 0.0 if cfg.qat_warmup > 0 else 1.0
+    net.qat_chip_dynamics = cfg.qat_chip_dynamics and net.qat_alpha >= 1.0
 
     net.to(device)
     net.train()
@@ -392,6 +428,11 @@ def train(cfg: TrainingConfig):
         optimizer = Adam(net.parameters().astorch(), lr=cfg.lr)
     else:
         raise ValueError(f"Unknown optimizer: {cfg.optimizer}")
+    if cfg.resume:
+        optimizer.load_state_dict(ckpt['optimizer_state'])
+        if cfg.resume_lr is not None:
+            for group in optimizer.param_groups:
+                group['lr'] = group['initial_lr'] = cfg.resume_lr
 
     if cfg.lr_scheduler is None:
         scheduler = None
@@ -415,9 +456,32 @@ def train(cfg: TrainingConfig):
 
     loss_t = []
     history = []
-    for epoch in range(cfg.n_epochs):
+    if start_epoch:
+        # replay what the skipped epochs did to the schedule and the sampler;
+        # stepping a scheduler with no optimizer step only warns
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            for _ in range(start_epoch):
+                if scheduler is not None:
+                    scheduler.step()
+                sample_batch(cfg.batch_size, signal_idx, strata,
+                             generator=batch_rng, mix=mix, neg_p=neg_p)
+        if cfg.resume_history:
+            loss_t = list(np.load(_LOSS_DIR / f'{cfg.resume_history}_loss.npy')[:start_epoch])
+            with open(_LOSS_DIR / f'{cfg.resume_history}_history.json') as handle:
+                history = [e for e in json.load(handle)['held_out']
+                           if e['epoch'] < start_epoch]
+            if len(loss_t) != start_epoch:
+                raise ValueError(f"{cfg.resume_history} has {len(loss_t)} losses, "
+                                 f"resuming needs {start_epoch}")
+        print(f"  learning rate at epoch {start_epoch}: "
+              f"{optimizer.param_groups[0]['lr']:.2e}", flush=True)
+
+    for epoch in range(start_epoch, cfg.n_epochs):
         if cfg.qat_warmup > 0:
             net.qat_alpha = min(1.0, epoch / cfg.qat_warmup)
+        net.qat_chip_dynamics = cfg.qat_chip_dynamics and net.qat_alpha >= 1.0
 
         batch_idc = sample_batch(cfg.batch_size, signal_idx, strata,
                                  generator=batch_rng, mix=mix, neg_p=neg_p)

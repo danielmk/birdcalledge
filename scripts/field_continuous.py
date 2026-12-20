@@ -67,13 +67,20 @@ EXPECTED_SR = 44100.0
 
 
 def recording_path(filename):
-    """A local copy of the recording; libsndfile cannot open these over UNC."""
+    """A local copy of the recording; libsndfile cannot open these over UNC.
+    data/raw_audio first (copied there by hand where there is no bucket), then
+    the cache, then a copy from the bucket into the cache."""
+    source = birdcalledge.annotation.recording_path(filename)
+    if source.is_relative_to(birdcalledge.config.raw_audio_dir):
+        return source
     cache_dir.mkdir(parents=True, exist_ok=True)
     local = cache_dir / filename
     if not local.exists():
-        site, date = filename.split('_')[0], filename.split('_')[1]
-        shutil.copy2(birdcalledge.config.okeon_bucket / site / date[:4] / filename,
-                     local)
+        if not source.exists():
+            raise FileNotFoundError(
+                f"{filename}: not in {birdcalledge.config.raw_audio_dir} nor {cache_dir}, "
+                f"and the bucket copy {source} is not reachable")
+        shutil.copy2(source, local)
 
     return local
 

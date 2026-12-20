@@ -91,15 +91,23 @@ def parse_filename(filename):
 
 
 def recording_path(filename, raw_root=None):
-    """Where a recording lives in the archive, from its name alone.
+    """Where a recording lives, from its name alone.
 
-    The archive is SITE/YEAR/SITE_YYYYMMDD_HHMMSS.flac, so the name carries
-    everything needed and no directory listing is required.
+    Without raw_root: a local copy in data/raw_audio (config.raw_audio_dir),
+    flat or as SITE/YEAR/name, if there is one; otherwise the archive on the
+    bucket. The archive is SITE/YEAR/SITE_YYYYMMDD_HHMMSS.flac, so the name
+    carries everything needed and no directory listing is required.
     """
-    raw_root = config.okeon_bucket if raw_root is None else raw_root
     site, when = parse_filename(filename)
+    base = os.path.basename(str(filename))
+    if raw_root is None:
+        for local in (config.raw_audio_dir / base,
+                      config.raw_audio_dir / site / str(when.year) / base):
+            if local.exists():
+                return local
+        raw_root = config.okeon_bucket
 
-    return raw_root / site / str(when.year) / os.path.basename(str(filename))
+    return raw_root / site / str(when.year) / base
 
 
 def annotation_path(filename, out_dir):

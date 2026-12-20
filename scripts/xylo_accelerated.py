@@ -22,10 +22,20 @@ logged; it should be zero.
 After the run it compares the chip trace with the simulation's saved trace for
 the same checkpoint, recording by recording.
 
+With --readout spikes the chip keeps its readout threshold and returns only the
+readout neuron's spikes, monitoring nothing else -- far faster on the board,
+where the 'vmem' readout reads every hidden neuron's state each step. A spike
+is a step at or above the threshold, so the alarms at that one threshold are
+the simulation's -- except that the readout then resets, which the field
+evaluation's readout never does; the report says how many alarms that changes.
+The saved traces are then spike counts, and only the operating threshold is
+scored.
+
     python scripts/xylo_accelerated.py --limit 1 --seconds 60     # quick check
     python scripts/xylo_accelerated.py                             # all 24, resumes
     python scripts/xylo_accelerated.py --backend torch --limit 1   # no board: the
         # same pipeline with the QAT network standing in for the chip
+    python scripts/xylo_accelerated.py --readout spikes            # all 24, fast
 
 Backends: 'chip' (default; needs the dev kit and a real samna), 'xylosim'
 (bit-exact simulator; Linux/WSL only) and 'torch' (the QAT network; anywhere).
@@ -55,8 +65,9 @@ class Chip:
     def __init__(self, dep, args):
         from rockpool.devices.xylo.syns65302 import XyloSamna
 
-        self.xm = XyloSamna(device=xd.find_board(), config=dep.config(reset=False),
-                            dt=dep.dt, output_mode='Vmem',
+        spikes = args.readout == 'spikes'
+        self.xm = XyloSamna(device=xd.find_board(), config=dep.config(reset=spikes),
+                            dt=dep.dt, output_mode='Spike' if spikes else 'Vmem',
                             power_frequency=args.power_frequency)
         time.sleep(args.warmup)
 
@@ -71,9 +82,12 @@ class Sim:
     def __init__(self, dep, args):
         from rockpool.devices.xylo.syns65302 import XyloSim
 
-        spec = dict(dep.spec, threshold_out=np.full_like(np.asarray(dep.spec['threshold_out']),
-                                                         xd.NEVER))
-        self.xs = XyloSim.from_specification(**spec, dt=dep.dt, output_mode='Vmem')
+        # the mapper's specification already carries dt
+        spec = dict(dep.spec, dt=dep.dt)
+        if args.readout == 'vmem':
+            spec['threshold_out'] = np.full_like(np.asarray(spec['threshold_out']), xd.NEVER)
+        self.xs = XyloSim.from_specification(
+            **spec, output_mode='Spike' if args.readout == 'spikes' else 'Vmem')
 
     def __call__(self, x, record_power=False):
         out, _, _ = self.xs(x.astype(int), record=False)
@@ -87,6 +101,8 @@ class Torch:
     def __init__(self, dep, args):
         import torch
         import birdcalledge
+        if args.readout != 'vmem':
+            raise ValueError("the torch backend has the 'vmem' readout only")
         self.torch = torch
         self.net = birdcalledge.nets.load_trained(xd.ckpt_dir / dep.checkpoint, output='vmem')
         self.scale = dep.scale_out
@@ -141,6 +157,9 @@ def report(run_dir, anns, args):
     chip = np.load(run_dir / 'annotated_trace.npz')
     meta = json.loads((run_dir / 'meta.json').read_text())
     dt, th = float(chip['dt']), meta['threshold']
+    b = meta.get('backend', 'chip')       # which backend made these traces
+    if meta.get('readout', 'vmem') == 'spikes':
+        return report_spikes(run_dir, anns, args, chip, meta)
     sim_file = ev.out_dir / f"annotated_{Path(meta['checkpoint']).stem}_trace.npz"
     sim = np.load(sim_file) if sim_file.exists() else None
     done = [a for a in anns if a.filename in chip.files]
@@ -153,11 +172,13 @@ def report(run_dir, anns, args):
             c = chip[a.filename]
             rows.append({'file': a.filename, **compare(c, sim[a.filename][:len(c)], dt, th, args)})
         df = pd.DataFrame(rows).set_index('file')
-        print(f"\nchip against the simulation ({sim_file.name}), threshold {th}:")
+        df.columns = [c.replace('chip', b) for c in df.columns]
+        print(f"\n{b} against the training network's simulation ({sim_file.name}), "
+              f"threshold {th}:")
         print(df.round(4).to_string())
-        print(f"alarms on both: {df.alarms_matched.sum()} of {df.alarms_chip.sum()} chip, "
+        print(f"alarms on both: {df.alarms_matched.sum()} of {df[f'alarms_{b}'].sum()} {b}, "
               f"{df.alarms_sim.sum()} simulated")
-        df.to_csv(run_dir / 'chip_vs_sim.csv')
+        df.to_csv(run_dir / f'{b}_vs_sim.csv')
     else:
         print(f"\nno simulated trace at {sim_file}; run evaluate_annotated.py first")
 
@@ -167,7 +188,7 @@ def report(run_dir, anns, args):
         return
     score_args = SimpleNamespace(merge=args.merge, early=0.25, late=1.0)
     rows = []
-    for name, traces in [('chip', chip)] + ([('sim', sim)] if sim is not None else []):
+    for name, traces in [(b, chip)] + ([('sim', sim)] if sim is not None else []):
         for t in sorted({0.8, 0.9, 1.0, 1.1, 1.2, th}):
             s = [ev.score(a, traces[a.filename][:len(chip[a.filename])], dt, t, score_args)
                  for a in done]
@@ -175,17 +196,76 @@ def report(run_dir, anns, args):
             rows.append({'run': name, 'threshold': t,
                          'recall': sum(x['found'] for x in s) / max(1, sum(x['calls'] for x in s)),
                          'false_alarms_per_h': sum(x['false_alarms'] for x in s) / hours})
-    print(f"\nfield metrics on the {len(done)} recordings run so far:")
+    print(f"\nfield metrics on the {len(done)} recordings run so far "
+          f"({b} = this run, sim = the training network):")
     print(pd.DataFrame(rows).pivot(index='threshold', columns='run').round(3).to_string())
+
+
+def report_spikes(run_dir, anns, args, chip, meta):
+    """A spike-readout run against the training network at the operating
+    threshold: spikes against the steps at or above it, alarms, field metrics."""
+    dt, th = float(chip['dt']), meta['threshold']
+    b = meta['backend']
+    sim_file = ev.out_dir / f"annotated_{Path(meta['checkpoint']).stem}_trace.npz"
+    if not sim_file.exists():
+        print(f"\nno simulated trace at {sim_file}; run evaluate_annotated.py first")
+        return
+    sim = np.load(sim_file)
+    done = [a for a in anns if a.filename in chip.files]
+    # a spike is the readout at or above threshold: as a trace, threshold or 0
+    spk = {a.filename: np.where(chip[a.filename] > 0, th, 0.0) for a in done}
+
+    import pandas as pd
+    pd.set_option('display.width', 160)
+    rows = []
+    for a in done:
+        c, s = spk[a.filename], sim[a.filename][:len(spk[a.filename])]
+        a_c = ev.alarms(c, dt, th, args.merge)[:, 0]
+        a_s = ev.alarms(s, dt, th, args.merge)[:, 0]
+        rows.append({'file': a.filename,
+                     'spike_steps': int((c >= th).sum()), 'sim_steps_above': int((s >= th).sum()),
+                     'spike_not_above': int(((c >= th) & (s < th)).sum()),
+                     'above_no_spike': int(((s >= th) & (c < th)).sum()),
+                     f'alarms_{b}': len(a_c), 'alarms_sim': len(a_s),
+                     'onsets_equal': int(len(a_c) == len(a_s) and np.array_equal(a_c, a_s))})
+    df = pd.DataFrame(rows).set_index('file')
+    print(f"\n{b} readout spikes against the training network's readout at or above "
+          f"{th} ({sim_file.name}):")
+    print(df.to_string())
+    print(f"alarms: {df[f'alarms_{b}'].sum()} {b}, {df.alarms_sim.sum()} simulated; "
+          f"identical onsets in {df.onsets_equal.sum()} of {len(df)} recordings")
+    df.to_csv(run_dir / f'{b}_spikes_vs_sim.csv')
+
+    done = [a for a in done if len(spk[a.filename]) * dt >= a.duration - 1]
+    if not done:
+        print("\n(field metrics need whole recordings; none run whole yet)")
+        return
+    score_args = SimpleNamespace(merge=args.merge, early=0.25, late=1.0)
+    hours = sum(len(spk[a.filename]) * dt for a in done) / 3600
+    rows = []
+    for name, traces in ((b, spk), ('sim', sim)):
+        s = [ev.score(a, traces[a.filename][:len(spk[a.filename])], dt, th, score_args)
+             for a in done]
+        rows.append({'run': name, 'found': sum(x['found'] for x in s),
+                     'calls': sum(x['calls'] for x in s),
+                     'recall': sum(x['found'] for x in s) / max(1, sum(x['calls'] for x in s)),
+                     'false_alarms': sum(x['false_alarms'] for x in s),
+                     'false_alarms_per_h': sum(x['false_alarms'] for x in s) / hours})
+    print(f"\nfield metrics at {th} on the {len(done)} recordings run so far ({hours:.2f} h):")
+    print(pd.DataFrame(rows).set_index('run').round(3).to_string())
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--checkpoint', default=xd.CHECKPOINT)
-    p.add_argument('--threshold', type=float, default=1.0,
-                   help='detection threshold the network is quantized at')
+    p.add_argument('--threshold', type=float, default=xd.THRESHOLD,
+                   help='detection threshold (default the operating one, xylo_deploy.THRESHOLD); '
+                        'it sets the chip readout threshold only, not the weights')
     p.add_argument('--backend', choices=BACKENDS, default='chip')
+    p.add_argument('--readout', choices=('vmem', 'spikes'), default='vmem',
+                   help="'vmem': the readout potential every step, slow on the board; "
+                        "'spikes': only the readout's spikes at the threshold, fast")
     p.add_argument('--chunk', type=float, default=30.0, help='seconds per evolve call')
     p.add_argument('--limit', type=int, help='only the first N recordings')
     p.add_argument('--seconds', type=float, help='only the first S seconds of each')
@@ -208,7 +288,8 @@ def main():
         anns = [a for a in anns if a.filename in args.files]
     anns = anns[:args.limit] if args.limit else anns
 
-    tag = args.tag or f"accelerated_{args.backend}_{Path(args.checkpoint).stem}"
+    spikes = '_spikes' if args.readout == 'spikes' else ''
+    tag = args.tag or f"accelerated_{args.backend}{spikes}_{Path(args.checkpoint).stem}"
     run_dir = xd.out_dir / tag
     trace_path = run_dir / 'annotated_trace.npz'
     if args.report_only:
@@ -218,7 +299,8 @@ def main():
     dt = dep.dt
     print(f"{args.checkpoint} on {args.backend}: readout threshold {args.threshold} = "
           f"{dep.meta['threshold_out_int']} on the chip (scale {dep.scale_out:.1f}), "
-          f"{dep.settle_steps * dt:.1f} s of silence before each recording", flush=True)
+          f"{dep.settle_steps * dt:.1f} s of silence before each recording; "
+          f"{args.readout} readout", flush=True)
 
     meta_path = run_dir / 'meta.json'
     traces, log = {}, []
@@ -231,16 +313,25 @@ def main():
     backend = BACKENDS[args.backend](dep, args)
     chunk = int(round(args.chunk / dt))
     for i, a in enumerate(anns):
-        if a.filename in traces:
-            continue
         raster = field_continuous.encode(a.filename, a.duration, dt)
         if args.seconds:
             raster = raster[:int(round(args.seconds / dt))]
+        if a.filename in traces:
+            if len(traces[a.filename]) == len(raster):
+                continue
+            # a shorter test run (--seconds) of this recording: run it again
+            print(f"{a.filename}: saved trace has {len(traces[a.filename])} steps, "
+                  f"this run wants {len(raster)}; running it again", flush=True)
+            del traces[a.filename]
+            log = [r for r in log if r['file'] != a.filename]
         if raster.max() > 15:
             raise ValueError(f"{a.filename}: {raster.max():.0f} events in one bin, the chip takes 15")
 
         v, v_rest, wall, power = run_recording(backend, raster, dep, chunk, args.record_power)
-        traces[a.filename] = (v / dep.scale_out).astype(np.float32)
+        # the readout potential in readout units, or the readout's spike counts
+        traces[a.filename] = (v.astype(np.int8) if args.readout == 'spikes'
+                              else (v / dep.scale_out).astype(np.float32))
+        # with the spike readout, the spike count in the last silent step
         log.append({'file': a.filename, 'steps': len(v), 'wall_s': wall,
                     'readout_after_silence': v_rest, 'power': power})
         print(f"[{i + 1}/{len(anns)}] {a.filename}: {len(v) * dt:.0f} s in {wall:.0f} s, "
@@ -249,6 +340,7 @@ def main():
 
         xd.save_npz(trace_path, dt=dt, **traces)
         meta_path.write_text(json.dumps(dep.meta | {'backend': args.backend,
+                                                    'readout': args.readout,
                                                     'chunk_s': args.chunk,
                                                     'seconds': args.seconds,
                                                     'recordings': log}, indent=1))

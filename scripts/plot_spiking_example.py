@@ -51,7 +51,7 @@ def pick_window(ann, trace, dt, threshold, length, args):
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--checkpoint', default='synnetqatv16_stitch4_epoch_2500.pt')
+    p.add_argument('--checkpoint', default='synnetqatv18_stitch4_epoch_2500.pt')
     p.add_argument('--file', default='YACHOOP_20180606_060000.flac')
     p.add_argument('--start', type=float, help='window start in s (default: picked)')
     p.add_argument('--length', type=float, default=40.0)
