@@ -419,11 +419,13 @@ def audio_report(meta):
               f"{audio_state.summary(audio['before'])} -> {audio_state.summary(audio['after'])}")
 
 
-def report(path, args, per_call_out=None):
+def report(path, args, per_call_out=None, trace_out=None):
     """Power, and agreement with the simulation for a played annotated recording.
     Returns a one-row summary for the sweep table. With per_call_out (a list),
     each played call's level and whether chip and simulation found it are
-    appended to it as a table (used by fig_5_deployment.py)."""
+    appended to it as a table (used by fig_5_deployment.py). With trace_out (a
+    dict), the chip's readout and spikes on the recording's timeline, aligned to
+    the simulation, and both runs' alarm onsets are put in it."""
     d = np.load(path, allow_pickle=True)
     meta = json.loads(str(d['meta']))
     if meta.get('afe'):
@@ -527,6 +529,10 @@ def report(path, args, per_call_out=None):
     df['per_h'] = df.false_alarms / ((a1 - a0) / 3600)
     print(f"\n{play['file']} {a0:.0f}-{a1:.0f} s at {play['gain_db']} dB:")
     print(df.round(1).to_string())
+    if trace_out is not None:
+        trace_out.update(rec_t=rec_t, readout=d['readout'], spike=d['spike'], lag=lag,
+                         chip_onsets=np.asarray(chip_onsets), sim_onsets=sim_onsets,
+                         calls=calls, found_chip=found_chip, found_sim=found_sim)
     summary |= {'calls': len(calls), 'found_chip': t_chip_['found'],
                 'found_sim': t_sim_['found'], 'false_alarms_chip': t_chip_['false_alarms'],
                 'false_alarms_sim': t_sim_['false_alarms']}
