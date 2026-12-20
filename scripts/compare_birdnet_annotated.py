@@ -44,6 +44,11 @@ two halves of the selection (recordings the BirdNET survey did and did not
 flag at >= 0.8, which is how they were chosen). Then recall at matched
 false-alarm rates, and which calls each detector finds that the other misses.
 
+The same counts per recording (calls, audible calls and bouts, found, false
+alarms, hours) go to compare_<tag>_by_recording.csv, so recall can be averaged
+over recordings rather than pooled over calls: one long bout in one recording
+then counts once (fig_4_birdnet.py).
+
 Inputs: data/evaluation/birdnet_<version>_annotated.npz (birdnet_annotated.py),
 the network's saved traces (evaluate_annotated.py), and the per-call SNR table.
 
@@ -132,13 +137,22 @@ def bouts(calls, gap):
 
 
 def sweep(name, stretches_of, thresholds, recs, args):
-    """Per threshold: recall (all, audible, bouts) and false alarms, by stratum."""
-    rows, found_at = [], {}
+    """Per threshold: recall (all, audible, bouts) and false alarms, by stratum,
+    and the counts behind them per recording."""
+    rows, found_at, by_rec = [], {}, []
     for th in thresholds:
         per = []
         for r in recs:
             f, fa, n = score(stretches_of(r, th), r['calls'], r['unsure'], args)
             per.append((r, f, fa, n))
+            aud = r['snr'] >= args.audible
+            bf = pd.Series(f).groupby(r['bout']).any() if len(f) else pd.Series(dtype=bool)
+            by_rec.append({'detector': name, 'threshold': th, 'file': r['file'],
+                           'flagged': r['flagged'], 'hours': r['hours'],
+                           'calls': len(f), 'found': int(f.sum()),
+                           'audible': int(aud.sum()), 'audible_found': int(f[aud].sum()),
+                           'bouts': len(bf), 'bouts_found': int(bf.sum()),
+                           'false_alarms': fa, 'alarms': n})
         found_at[th] = np.concatenate([f for _, f, _, _ in per])
         for stratum in ('all', 'flagged', 'not flagged'):
             sel = [(r, f, fa, n) for r, f, fa, n in per
@@ -161,7 +175,7 @@ def sweep(name, stretches_of, thresholds, recs, args):
                          'calls': len(f), 'audible': int((snr >= args.audible).sum()),
                          'bouts': len(bout_found), 'hours': hours})
 
-    return pd.DataFrame(rows), found_at
+    return pd.DataFrame(rows), found_at, pd.DataFrame(by_rec)
 
 
 def at_rate(curve, rate, col):
@@ -233,18 +247,20 @@ def main():
 
     bn_th = np.unique(np.r_[np.arange(0.01, 1.0, 0.01), 0.5, 0.8])
     net_th = np.unique(np.r_[np.round(np.arange(0.5, 3.01, 0.02), 2), args.threshold])
-    c_bn, f_bn = sweep('BirdNET', lambda r, th: birdnet_stretches(r['starts'], r['scores'],
+    c_bn, f_bn, r_bn = sweep('BirdNET', lambda r, th: birdnet_stretches(r['starts'], r['scores'],
                                                                   th, segment),
                        bn_th, recs, args)
-    c_net, f_net = sweep(name, lambda r, th: birdnet_stretches(r['starts'], r['peaks'],
+    c_net, f_net, r_net = sweep(name, lambda r, th: birdnet_stretches(r['starts'], r['peaks'],
                                                                 th, segment),
                          net_th, recs, args)
-    c_fine, _ = sweep(native, lambda r, th: net_stretches(r['trace'], dt, th),
+    c_fine, _, r_fine = sweep(native, lambda r, th: net_stretches(r['trace'], dt, th),
                       net_th, recs, args)
     curves = pd.concat([c_bn, c_net, c_fine], ignore_index=True)
     tag = args.tag or f"birdnet{meta['model']}_hop{args.hop:g}_vs_{Path(args.checkpoint).stem}"
     args.out_dir.mkdir(parents=True, exist_ok=True)
     curves.to_csv(args.out_dir / f"compare_{tag}.csv", index=False)
+    pd.concat([r_bn, r_net, r_fine], ignore_index=True).to_csv(
+        args.out_dir / f"compare_{tag}_by_recording.csv", index=False)
 
     pd.set_option('display.width', 170)
     show = curves[(curves['stratum'] == 'all') &

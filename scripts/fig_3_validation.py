@@ -7,7 +7,12 @@ in training or tuning). BirdNET on the same recordings is figure 4.
   a  calls found against false alarms per hour as the readout threshold is
      swept, at the network's own 5 ms resolution; the operating threshold
      1.126 (the tune fold's best) and the trained threshold 1.0 marked
-  b  share of calls found by how far each call stands above the noise
+  b  share of calls found by how far each call stands above the noise, each
+     recording counted once: a dot per recording, the line the mean over the
+     recordings with calls in the bin, 95 % intervals from a bootstrap over
+     recordings. Pooled over calls, one calling bout of 19 loud calls in
+     MANABIFR_20170629 (all missed) made up most of the top bin; --pooled
+     draws that version (fig_3_validation_pooled) for comparison
   c  per site, at threshold 1.126: calls found and false alarms per hour
   d  detection latency at threshold 1.126: for each call found, the start of
      the first alarm that finds it minus the call's hand-marked start, with
@@ -24,6 +29,7 @@ Reads only saved results:
   data/annotations/      the hand annotations
 
     python scripts/fig_3_validation.py
+    python scripts/fig_3_validation.py --pooled   # b pooled over calls
 """
 
 import warnings
@@ -133,6 +139,52 @@ def panel_snr(ax, calls):
     ax.set_xlim(0, 48)
 
 
+def panel_snr_by_recording(ax, calls):
+    """Share of calls found by SNR bin, each recording counted once: a dot per
+    recording with calls in the bin (area ~ its calls there), the line the mean
+    over those recordings, intervals from a bootstrap over recordings."""
+    bins = np.arange(0, 33, 4)
+    c = calls[np.isfinite(calls.snr)].copy()
+    c['bin'] = np.digitize(c.snr, bins) - 1
+    rng = np.random.default_rng(1)
+    xs, means, los, his = [], [], [], []
+    for i in range(len(bins) - 1):
+        b = c[c.bin == i]
+        if len(b) < 5:
+            continue
+        per = b.groupby('file').found.agg(['mean', 'size'])
+        m, lo, hi = fs.recording_mean(per['mean'].to_numpy())
+        x = (bins[i] + bins[i + 1]) / 2
+        ax.scatter(x + rng.uniform(-1.1, 1.1, len(per)), per['mean'],
+                   s=3 + 2.5 * np.sqrt(per['size']), color=C['line'], alpha=0.55, lw=0,
+                   zorder=2)
+        ax.text(x, 1.36, f'{len(per)}/{len(b)}', ha='center', va='top',
+                fontsize=fs.FONT - 2, color=C['muted'], rotation=90)
+        xs.append(x)
+        means.append(m)
+        los.append(lo)
+        his.append(hi)
+    means, los, his = map(np.array, (means, los, his))
+    ax.errorbar(xs, means, yerr=[means - los, his - means], fmt='o-', color=C['net'], ms=3,
+                lw=1.2, elinewidth=0.7, capsize=0, zorder=3)
+    ax.text(47, 1.36, 'recordings/\ncalls per bin', ha='right', va='top',
+            fontsize=fs.FONT - 2, color=C['muted'])
+    # the empty right of the panel: no call is louder than 28 dB
+    ax.text(47, 0.75, 'line: mean over recordings,\n95 % bootstrap over recordings\n'
+            'dots: recordings, area ~ calls\n'
+            f'dotted: audible (≥ {fs.AUDIBLE_DB:g} dB)', ha='right', va='top',
+            fontsize=fs.FONT - 2, color=C['muted'], linespacing=1.25)
+    ax.axvline(fs.AUDIBLE_DB, color=C['line'], lw=0.6, ls=':')
+    ax.set_ylim(-0.03, 1.38)
+    ax.set_yticks([0, 0.2, 0.4, 0.6, 0.8, 1.0])
+    ax.set_ylabel('share of calls found')
+    ax.set_title(f'field calls by loudness, {fs.NAME} at {fs.THRESHOLD:g}, by recording',
+                 color=C['muted'], fontsize=fs.FONT - 1)
+    ax.set_xlabel('call SNR (dB)')
+    ax.set_xlim(0, 48)
+    return pd.DataFrame({'snr_bin': xs, 'mean': means, 'lo': los, 'hi': his})
+
+
 def panel_sites(ax_r, ax_f, csv):
     d = pd.read_csv(csv)
     d = d[(d.checkpoint == fs.NET) & np.isclose(d.threshold, fs.THRESHOLD)]
@@ -190,6 +242,13 @@ def panel_latency(ax, calls):
 
 
 def main():
+    import argparse
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--pooled', action='store_true',
+                   help='b pooled over calls (Wilson intervals), as before; writes '
+                        'fig_3_validation_pooled')
+    args = p.parse_args()
     fs.setup()
     import matplotlib.pyplot as plt
 
@@ -206,7 +265,10 @@ def main():
     ax_d = fig.add_subplot(outer[1, 1])
 
     panel_sweep(ax_a, net)
-    panel_snr(ax_b, calls)
+    if args.pooled:
+        panel_snr(ax_b, calls)
+    else:
+        print(panel_snr_by_recording(ax_b, calls).round(3).to_string(index=False))
     panel_sites(ax_c1, ax_c2, fs.ANNOTATED)
     med, before = panel_latency(ax_d, calls)
 
@@ -219,7 +281,7 @@ def main():
     print(f'{fs.NAME} at {fs.THRESHOLD}: {n_found}/{len(calls)} calls found '
           f'({calls.snr.isna().sum()} without an SNR left out of b); latency median '
           f'{med * 1000:.0f} ms, {before:.1%} before the call ends')
-    fs.save(fig, 'fig_3_validation')
+    fs.save(fig, 'fig_3_validation' + ('_pooled' if args.pooled else ''))
 
 
 if __name__ == '__main__':

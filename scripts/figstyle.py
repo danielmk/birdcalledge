@@ -166,3 +166,20 @@ def wilson(k, n, z=1.96):
     mid = (p + z ** 2 / (2 * n)) / den
     half = z * np.sqrt(p * (1 - p) / n + z ** 2 / (4 * n ** 2)) / den
     return mid - half, mid + half
+
+
+def recording_mean(shares, n_boot=10000, seed=0):
+    """Mean of per-recording shares, each recording counted once, with a 95 %
+    interval from a bootstrap over recordings (resampled with replacement).
+    shares: [recordings] or [recordings x points], no NaN (pass only the
+    recordings the share is defined for). Returns mean, lo, hi."""
+    import numpy as np
+    x = np.asarray(shares, float)
+    one = x.ndim == 1
+    x = x[:, None] if one else x
+    rng = np.random.default_rng(seed)
+    w = rng.multinomial(len(x), np.full(len(x), 1 / len(x)), size=n_boot)
+    boot = w @ x / len(x)
+    lo, hi = np.percentile(boot, [2.5, 97.5], axis=0)
+    mean = x.mean(axis=0)
+    return (mean[0], lo[0], hi[0]) if one else (mean, lo, hi)
