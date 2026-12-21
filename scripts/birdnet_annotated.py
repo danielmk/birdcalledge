@@ -145,6 +145,8 @@ def main():
     args = p.parse_args()
 
     import birdnet
+    from importlib.metadata import version
+    birdnet_version = version('birdnet')   # the package has no __version__
 
     recs = annotated_recordings(args.annotations)
     files = [recording_path(args.raw_root, f) for f, _ in recs]
@@ -152,7 +154,7 @@ def main():
     if absent:
         raise SystemExit(f"cannot find {absent}")
 
-    print(f"birdnet {getattr(birdnet, '__version__', '?')}: acoustic {args.version} "
+    print(f"birdnet {birdnet_version}: acoustic {args.version} "
           f"({args.backend}), {len(files)} recordings, overlap {args.overlap} s", flush=True)
     model = birdnet.load('acoustic', args.version, args.backend)
     label = target_label(model)
@@ -189,7 +191,7 @@ def main():
             print(f"check: target scores identical with all species "
                   f"({len(diff)} windows, max diff {max(diff):.1e})", flush=True)
 
-    meta = {'birdnet': getattr(birdnet, '__version__', '?'), 'model': args.version,
+    meta = {'birdnet': birdnet_version, 'model': args.version,
             'backend': args.backend, 'label': label, 'segment_s': segment,
             'overlap_s': args.overlap, 'hop_s': hop, 'floor': FLOOR,
             'recordings': [n for n, _ in recs]}

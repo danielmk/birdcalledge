@@ -24,12 +24,13 @@ in training or tuning). BirdNET on the same recordings is figure 4.
 Reads only saved results:
   data/evaluation/annotated_<v18>.csv                            (evaluate_annotated.py)
   data/evaluation/annotated_<v18>_trace.npz                     (evaluate_annotated.py)
-  data/evaluation/annotated_v14_2500_call_snr.csv  per-call SNR (snr_ds; a property of
-                                                   the call, not of v14)
+  data/evaluation/annotated_call_snr.csv  per-call SNR, snr_db (annotated_call_snr.py)
   data/annotations/      the hand annotations
 
     python scripts/fig_3_validation.py
     python scripts/fig_3_validation.py --pooled   # b pooled over calls
+
+Written with Claude (Anthropic, Claude Opus 5.5), an LLM coding assistant; reviewed by the author.
 """
 
 import warnings
@@ -64,7 +65,7 @@ def per_call_found(threshold):
     anns = ev.recordings(fs.DATA / 'annotations')
     tr = np.load(fs.EVAL / f'annotated_{Path(fs.NET).stem}_trace.npz')
     dt = float(tr['dt'])
-    snr = pd.read_csv(fs.EVAL / 'annotated_v14_2500_call_snr.csv')
+    snr = pd.read_csv(fs.EVAL / 'annotated_call_snr.csv')
     rule = SimpleNamespace(merge=fs.MERGE, early=fs.EARLY, late=fs.LATE)
     rows = []
     for a in anns:
@@ -73,7 +74,7 @@ def per_call_found(threshold):
         calls = np.array(a.call_periods()).reshape(-1, 2)
         lat = [runs[hit[:, c], 0].min() - calls[c, 0] if f else np.nan
                for c, f in enumerate(found)]
-        s = snr.loc[snr.file == a.filename, 'snr_ds'].to_numpy()
+        s = snr.loc[snr.file == a.filename].sort_values('call').snr_db.to_numpy()
         if len(s) != len(found):
             raise SystemExit(f'{a.filename}: {len(s)} SNR rows for {len(found)} calls')
         site, _ = annotation.parse_filename(a.filename)

@@ -48,6 +48,8 @@ readout traces of a:
 
     python scripts/fig_5_deployment.py --compute     # once
     python scripts/fig_5_deployment.py
+
+Written with Claude (Anthropic, Claude Opus 5.5), an LLM coding assistant; reviewed by the author.
 """
 
 import argparse

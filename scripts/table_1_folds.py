@@ -26,6 +26,8 @@ Reads:
 Writes data/figures/table_1_folds.{csv,md,tex}.
 
     python scripts/table_1_folds.py
+
+Written with Claude (Anthropic, Claude Opus 5.5), an LLM coding assistant; reviewed by the author.
 """
 
 import numpy as np

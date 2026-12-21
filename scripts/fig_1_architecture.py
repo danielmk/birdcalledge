@@ -30,6 +30,8 @@ Reads:
   data/figures/source/activity_<v18>_<recording>_<start>.npz  (--compute-activity)
   data/evaluation/annotated_<v18>_trace.npz   to pick the window
   data/annotations/, data/audio_cache/ (the AFE raster), the recording's audio
+
+Written with Claude (Anthropic, Claude Opus 5.5), an LLM coding assistant; reviewed by the author.
 """
 
 import argparse

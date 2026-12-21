@@ -32,7 +32,7 @@ One row per site, grouped by role (train folds 0, 1, 3, then tune 4, then test 2
 | Panel | Shows | Reads |
 |---|---|---|
 | a | Calls found vs false alarms per hour over the threshold sweep, at 5 ms resolution (onset rule). 1.126 (operating) is marked: 19.5 % found (139 of 712), 17 false alarms/h (48). 1.0 (trained, 27.0 % at 32.9/h) is marked smaller | `data/evaluation/annotated_<v18>.csv` |
-| b | Share of calls found by call SNR at 1.126, each recording counted once (4 dB bins with ≥ 5 calls): a grey dot per recording with calls in the bin (area ~ its calls there), the line the mean over those recordings, 95 % intervals from a bootstrap over recordings; recordings/calls per bin on top. Means 0.00, 0.04, 0.13, 0.39, 0.40, 0.54 (20–24 dB, 8 recordings, 43 calls) and 0.33 [0, 1] (24–28 dB, 3 recordings, 23 calls). `--pooled` draws the pooled version, Wilson intervals over calls (`fig_3_validation_pooled.*`): 0.44 at 20–24 dB, 0.17 above | `annotated_<v18>_trace.npz` scored with `evaluate_annotated.classify`, `annotated_v14_2500_call_snr.csv` (`snr_ds`) |
+| b | Share of calls found by call SNR at 1.126, each recording counted once (4 dB bins with ≥ 5 calls): a grey dot per recording with calls in the bin (area ~ its calls there), the line the mean over those recordings, 95 % intervals from a bootstrap over recordings; recordings/calls per bin on top. Means 0.00, 0.04, 0.13, 0.39, 0.40, 0.54 (20–24 dB, 8 recordings, 43 calls) and 0.33 [0, 1] (24–28 dB, 3 recordings, 23 calls). `--pooled` draws the pooled version, Wilson intervals over calls (`fig_3_validation_pooled.*`): 0.44 at 20–24 dB, 0.17 above | `annotated_<v18>_trace.npz` scored with `evaluate_annotated.classify`, `annotated_call_snr.csv` (`snr_db`, from `annotated_call_snr.py`) |
 | c | Per site at 1.126: share of calls found and false alarms per hour, with recordings as dots. YACHOOP 49/95, 9.1/h; GESASHIOP 53/242, 29.1/h; MANABIFR 33/172, 16.5/h; KEMINFR 4/203, 15.3/h | `annotated_<v18>.csv` |
 | d | Detection latency at 1.126: for each found call, the first finding alarm's start minus the hand-marked call start (40 ms bins), with the same calls' lengths as an outline. Median 192 ms; 95 % of the 139 found calls alarm before the call ends. Capped by the matching rule (an alarm counts up to 1 s after the call ends), and network time only, without any chip delay | `annotated_<v18>_trace.npz` scored with `evaluate_annotated.classify`, `data/annotations/` |
 
@@ -40,7 +40,7 @@ The hand quality rating is used only to check that each positive clip holds a co
 
 `figstyle.recording_mean` gives the mean over recordings and its bootstrap interval (10,000 resamples of the recordings, percentile interval) for 3b and 4.
 
-The per-call SNR file has "v14" in its name, but the SNR it holds belongs to the calls, not to the model, so it serves v18 unchanged. Only its `snr_ds` column is used.
+The per-call SNR is a property of the calls, not of a model. `annotated_call_snr.py` computes it (`snr_db`) with the same measure the training clips carry, `birdcalledge.data.call_snr_db`. Figure 3b and the audible stratum of figure 4 (≥ 21 dB) use it. It replaced a file made by an unsaved scratch script; the rerun matches that file exactly for all 712 calls, and figures 3 and 4 and the BirdNET tables are unchanged by the switch.
 
 ## Figure 4: BirdNET (`fig_4_birdnet.py`)
 
@@ -80,3 +80,45 @@ Not drawn: the delay the chip adds to figure 3d's latency. The real-time session
 **Example window (1c).** There is one example: YACHOOP, the best site (52 % found with v18). The window rule picks the same 40 s for v18 as for v16, with 6 found, 3 missed and 0 false alarms. No second example from KEMINFR is drawn. If a reviewer asks, more activity windows can go into the supplement. `--start` picks another window in the same recording; another recording needs a `FILE` change.
 
 There are no open figure choices.
+
+## Reproducing the paper
+
+Every figure and table is drawn by a committed script from files in `data/`. `data/manuscript/` archives those files at the same relative paths, with sha256 checksums in its README. To rebuild from the archive, copy `data/manuscript/*` into `data/` and run the steps below from the repository root.
+
+On 2026-12-21 every step marked **rerun** was run again from its script's defaults on the archived inputs. Each output was compared with the archived file. They matched exactly: byte for byte for tables and CSVs, array by array for `.npz` and `.h5` files. The figures were then drawn from those inputs. Every PNG and every Table 1 file was byte-identical to the earlier copies, and the SVGs differed only in their date stamp and matplotlib's per-run ids. `figstyle.save` now writes no date and fixes the SVG ids, so a rerun gives identical bytes in every format.
+
+**Environments.**
+- `birdcalledge` (Windows or Linux) for everything except BirdNET and the chip. Rockpool is the fork `danielmk/rockpool`, branch `feature/qat`, commit `d4d07379`. v18 needs it: `qat_chip_dynamics` and the `_qat_chip_dynamics` entry of the checkpoint do not exist in older commits, and loading fails there.
+- `birdnet`, with birdnet 1.6.0 (acoustic model 3.0, `pt` backend), for step 3.
+- `birdcalledge-xylo` (Linux), with samna 0.48.6.0 and rockpool 3.0.5.dev3 from the same fork commit, for XyloSim and the dev kit. In WSL here, the fork commit has to be put first with `PYTHONPATH`, because WSL's own rockpool checkout is at the older `3f8f2649`. Runs from `/mnt/c` record `"git": ""` in their `meta.json`, because git there refuses the Windows-owned checkout.
+
+**Inputs that cannot be regenerated cheaply** (archived; their scripts are committed):
+
+| Input | Made by | Why not rerun |
+|---|---|---|
+| the field recordings (24 × 10 min, OKEON) | the recorders | raw data, read from the OKEON bucket (`birdcalledge.config`); not in `data/manuscript` |
+| `annotations/*.json` | `annotate_recording.py`, by hand | human annotation |
+| `dataset_folds.h5` (7.5 GB, Table 1) | `process_build_dataset.py` from the OKEON `dataset.h5`, `dataset_split_context.h5` and `dataset_validation.h5` | **rerun** on 2026-12-21 in 10 min: identical in all 21 arrays and every attribute. Not in `data/manuscript` because of its size. Its own inputs are the earlier dataset pipeline (`dataset_provenance.py`) |
+| `checkpoints/synnetqatv18_stitch4_epoch_2500.pt`, `loss/synnetqatv18_stitch4_{loss.npy,history.json}` | `train_v18.py` (defaults; `birdcalledge/training.py` writes the loss and history) | about a day on an A5000; GPU training is not bit-reproducible |
+| `xylo/accelerated_chip_<v18>/` | `xylo_accelerated.py --backend chip --files GESASHIOP_20200727_053000.flac KEMINFR_20200724_053000.flac` (commit `deea9e7`) | dev kit, about 65 min per recording |
+| `xylo/accelerated_chip_spikes_<v18>/` | `xylo_accelerated.py --backend chip --readout spikes` (commit `792f6e0`) | dev kit |
+| `xylo/realtime_chip_50percent_volume/` | `xylo_realtime_all.sh --spl-cal 83 --note "paplay, 20 cm, dBA"`, with the sink at 50 % and the speaker 20 cm from the dev kit (commit `aca5b85`); the sessions were written to `data/xylo/` and gathered into this folder | dev kit and speaker in a room |
+
+**Steps.** Times are on the workstation here.
+
+1. `python scripts/annotated_call_snr.py` → `evaluation/annotated_call_snr.csv` (**rerun**, a few minutes; needs the recordings)
+2. `python scripts/evaluate_annotated.py --checkpoint synnetqatv18_stitch4_epoch_2500.pt --threshold 1.0 --threshold 1.126` → `evaluation/annotated_<v18>.csv` and `_trace.npz` (**rerun**, CPU, about 10 min)
+3. in `birdnet`: `python scripts/birdnet_annotated.py` → `evaluation/birdnet_3.0_annotated.npz` (**rerun**; all scores identical, and the script's own check against an all-species run passed). The archived file records the package version as "?", because the package has no `__version__`; the script now reads it from the package metadata.
+4. `python scripts/compare_birdnet_annotated.py --threshold 1.126` and the same with `--hop 3` → `evaluation/compare_birdnet3.0_hop{1,3}_vs_<v18>.csv` and `_by_recording.csv` (**rerun**)
+5. in `birdcalledge-xylo`: `python scripts/xylo_accelerated.py --backend xylosim` and the same with `--readout spikes` → `xylo/accelerated_xylosim[_spikes]_<v18>/` (**rerun**, about 40 min each; all 2,015,992 readout steps identical, and both reports identical)
+6. `python scripts/xylo_accelerated.py --report-only` and the same with `--readout spikes` → each chip run's `chip[_spikes]_vs_sim.csv`, from its archived trace and step 2 (**rerun**, identical)
+7. `python scripts/fig_1_architecture.py --compute-activity` → `figures/source/activity_<v18>_YACHOOP_20180606_060000_410.npz` (**rerun**, identical)
+8. `python scripts/fig_5_deployment.py --compute` → `figures/source/deployment_<v18>_*` (**rerun**, all five identical; reads steps 2 and 5, the chip runs and the real-time sessions)
+9. `python scripts/table_1_folds.py` (Table 1)
+10. `python scripts/fig_1_architecture.py`, `fig_2_training.py`, `fig_3_validation.py` (also with `--pooled`), `fig_4_birdnet.py` (also with `--pooled`, `--hop 3`, and `--hop 3 --pooled`), `fig_5_deployment.py` → `figures/`
+
+Steps 1, 2, 3, 5, 7 and 8, and figure 1 (the audio of panel a), read the recordings. Steps 4, 6, 9 and the other figures run from the archive alone.
+
+## Code written with an LLM
+
+Every script on the paper's path was written or changed with Claude (Anthropic): git history shows Claude-co-authored commits on all of them. That covers the figure scripts and their inputs' scripts listed above, and the package modules they use (`birdcalledge/training.py`, `nets.py`, `data.py`, `annotation.py`, `folds.py`). For MEE's policy, the scripts written in this figure session carry the line "Written with Claude (Anthropic, Claude Opus 5.5), an LLM coding assistant; reviewed by the author." in their docstring: `figstyle.py`, `fig_1_architecture.py`, `fig_2_training.py`, `fig_3_validation.py`, `fig_4_birdnet.py`, `fig_5_deployment.py`, `table_1_folds.py` and `compare_birdnet_annotated.py`. The deployment session adds it to its own new scripts. The older scripts listed above do not carry it yet. "Reviewed by the author" is the user's statement to make.

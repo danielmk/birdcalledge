@@ -25,6 +25,8 @@ Reads:
   data/loss/synnetqatv18_stitch4_loss.npy
 
     python scripts/fig_2_training.py
+
+Written with Claude (Anthropic, Claude Opus 5.5), an LLM coding assistant; reviewed by the author.
 """
 
 import json

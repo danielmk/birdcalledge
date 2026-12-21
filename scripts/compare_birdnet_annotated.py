@@ -55,6 +55,8 @@ the network's saved traces (evaluate_annotated.py), and the per-call SNR table.
     python scripts/compare_birdnet_annotated.py
     python scripts/compare_birdnet_annotated.py --hop 3      # BirdNET's default windows
     python scripts/compare_birdnet_annotated.py --threshold 1.126   # with v18's operating point
+
+Written with Claude (Anthropic, Claude Opus 5.5), an LLM coding assistant; reviewed by the author.
 """
 
 import argparse
@@ -203,7 +205,8 @@ def main():
     p.add_argument('--threshold', type=float, action='append', default=[],
                    help='a network threshold to add to the sweep, such as the operating '
                         'threshold (xylo_deploy.THRESHOLD); repeatable')
-    p.add_argument('--snr', type=Path, default=out_dir / 'annotated_v14_2500_call_snr.csv')
+    p.add_argument('--snr', type=Path, default=out_dir / 'annotated_call_snr.csv',
+                   help='per-call SNR, annotated_call_snr.py')
     p.add_argument('--queue', type=Path, default=ev.data_dir / 'annotation_queue.csv')
     p.add_argument('--annotations', default=str(ev.data_dir / 'annotations'))
     p.add_argument('--tag', default=None)
@@ -229,7 +232,7 @@ def main():
     recs = []
     for a in anns:
         calls = np.array(a.call_periods()).reshape(-1, 2)
-        s = snr.loc[snr['file'] == a.filename, 'snr_ds'].to_numpy()
+        s = snr.loc[snr['file'] == a.filename].sort_values('call')['snr_db'].to_numpy()
         if len(s) != len(calls):
             raise SystemExit(f"{a.filename}: {len(s)} SNR rows for {len(calls)} calls")
         starts, scores = bn[f'{a.filename}/start'], bn[f'{a.filename}/score']

@@ -21,6 +21,8 @@ Both sets pass the dataviz palette validator on a white surface with all
 pairs compared (worst colour-blind separation 12.6 and 8.3 OKLab dE). The two
 sets are never drawn in the same panel. Orange sits below 3:1
 against white, so every line that uses it carries a direct label or legend.
+
+Written with Claude (Anthropic, Claude Opus 5.5), an LLM coding assistant; reviewed by the author.
 """
 
 import sys
@@ -149,11 +151,15 @@ def fa_axis(ax, top=1000):
 
 
 def save(fig, name):
-    """data/figures/<name>.pdf, .svg and .png."""
+    """data/figures/<name>.pdf, .svg and .png. Written without a date and with
+    fixed SVG ids, so a rerun with the same inputs gives the same bytes."""
+    import matplotlib as mpl
     OUT.mkdir(parents=True, exist_ok=True)
-    for ext in ('pdf', 'svg', 'png'):
-        fig.savefig(OUT / f'{name}.{ext}', dpi=300 if ext == 'png' else None,
-                    bbox_inches='tight', pad_inches=0.02)
+    meta = {'pdf': {'CreationDate': None, 'ModDate': None}, 'svg': {'Date': None}, 'png': {}}
+    with mpl.rc_context({'svg.hashsalt': 'birdcalledge'}):
+        for ext in ('pdf', 'svg', 'png'):
+            fig.savefig(OUT / f'{name}.{ext}', dpi=300 if ext == 'png' else None,
+                        bbox_inches='tight', pad_inches=0.02, metadata=meta[ext])
     print(f'written {OUT / name}.pdf/.svg/.png')
 
 
