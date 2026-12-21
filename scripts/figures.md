@@ -128,7 +128,7 @@ Steps 1, 2, 3, 5, 7 and 8, and figure 1 (the audio of panel a), read the recordi
 
 Figure 5d and `realtime_checks_levels.csv` score the same 711 calls the same way and differ only in binning. The checks script bins the levels as `xylo_realtime.report` prints them, rounded to 0.1 dB, into (a, b] bins with a 65–80 dB top bin. Figure 5d bins the unrounded levels into [a, b) bins with 65–70 and 70–80 dB. Rounded and binned the checks' way, figure 5d's per-call table gives the checks table exactly; three calls sit on a 5 dB edge (40–45: 177 against 180, 50–55: 166 against 163).
 
-`annotation_queue.csv` comes from `choose_annotation_recordings.py` (`--activity mixed`); the exact command of that selection is not recorded here, and it was not rerun.
+The 24 test recordings, `annotation_queue.csv` (read by Table 2), were drawn by `python scripts/choose_annotation_recordings.py --fold 2 --n-per-site 6 --activity mixed --seed 20261130` (**rerun**, byte-identical). It reads the OKEON archive listing of the four test sites, the BirdNET survey table (`all_detections.csv` on the bucket) and the OKEON `dataset.h5`, which supplies the exclusions. None of these has changed since the queue was drawn on 2026-11-30 at 08:51 JST. The seed is 20261130, not the script's default of 0; with seed 0, only 1–3 of the 24 recordings match. The queue was drawn 10 minutes before the selection code was first committed (62a89cf), but today's committed script reproduces it, so the committed script is the record. This is step 0, before annotation.
 
 ## Code written with an LLM
 
