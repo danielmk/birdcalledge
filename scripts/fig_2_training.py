@@ -26,7 +26,7 @@ Reads:
 
     python scripts/fig_2_training.py
 
-Written with Claude (Anthropic, Claude Opus 5.5), an LLM coding assistant; reviewed by the author.
+Written with Claude (Anthropic, Claude Opus 5.5); reviewed by the author.
 """
 
 import json

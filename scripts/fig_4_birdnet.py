@@ -29,7 +29,7 @@ Reads only saved results:
     python scripts/fig_4_birdnet.py --hop 3     # BirdNET's default 3 s hop, for the methods
     python scripts/fig_4_birdnet.py --pooled    # recall pooled over calls
 
-Written with Claude (Anthropic, Claude Opus 5.5), an LLM coding assistant; reviewed by the author.
+Written with Claude (Anthropic, Claude Opus 5.5); reviewed by the author.
 """
 
 import argparse

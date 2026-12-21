@@ -22,7 +22,7 @@ pairs compared (worst colour-blind separation 12.6 and 8.3 OKLab dE). The two
 sets are never drawn in the same panel. Orange sits below 3:1
 against white, so every line that uses it carries a direct label or legend.
 
-Written with Claude (Anthropic, Claude Opus 5.5), an LLM coding assistant; reviewed by the author.
+Written with Claude (Anthropic, Claude Opus 5.5); reviewed by the author.
 """
 
 import sys

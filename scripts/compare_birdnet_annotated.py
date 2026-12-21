@@ -56,7 +56,7 @@ the network's saved traces (evaluate_annotated.py), and the per-call SNR table.
     python scripts/compare_birdnet_annotated.py --hop 3      # BirdNET's default windows
     python scripts/compare_birdnet_annotated.py --threshold 1.126   # with v18's operating point
 
-Written with Claude (Anthropic, Claude Opus 5.5), an LLM coding assistant; reviewed by the author.
+Written with Claude (Anthropic, Claude Opus 5.5); reviewed by the author.
 """
 
 import argparse
