@@ -176,3 +176,5 @@ cython_debug/
 ./data
 
 /data
+# Claude Code project instructions (local, not part of the paper's code)
+CLAUDE.md

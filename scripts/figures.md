@@ -99,10 +99,27 @@ On 2026-12-21 every step marked **rerun** was run again from its script's defaul
 | the field recordings (24 × 10 min, OKEON) | the recorders | raw data, read from the OKEON bucket (`birdcalledge.config`); not in `data/manuscript` |
 | `annotations/*.json` | `annotate_recording.py`, by hand | human annotation |
 | `dataset_folds.h5` (7.5 GB, Table 1) | `process_build_dataset.py` from the OKEON `dataset.h5`, `dataset_split_context.h5` and `dataset_validation.h5` | **rerun** on 2026-12-21 in 10 min: identical in all 21 arrays and every attribute. Not in `data/manuscript` because of its size. Its own inputs are the earlier dataset pipeline (`dataset_provenance.py`) |
+| `species_weights.json` (v18's sampling weights for the species negatives) | `process_species_weights.py --fp-exponent 2 --false-positives false_positives_synnetqatv3_from_checkpoint_2000_epoch_1500_validation.npz --boost "Large Brown Cicada=6" "Black Giant Cicada=3"`, from the BirdNET survey's airtime per species and the false-positive rates of an early network (v3) | **rerun** on 2026-12-22: byte-identical. The false-positive file came from `evaluate_validation_false_positives.py` and the v3 network, which are in tag `development-history`, not on this branch; the file is archived |
 | `checkpoints/synnetqatv18_stitch4_epoch_2500.pt`, `loss/synnetqatv18_stitch4_{loss.npy,history.json}` | `train_v18.py` (defaults; `birdcalledge/training.py` writes the loss and history) | about a day on an A5000; GPU training is not bit-reproducible |
 | `xylo/accelerated_chip_<v18>/` | `xylo_accelerated.py --backend chip --files GESASHIOP_20200727_053000.flac KEMINFR_20200724_053000.flac` (commit `deea9e7`) | dev kit, about 65 min per recording |
 | `xylo/accelerated_chip_spikes_<v18>/` | `xylo_accelerated.py --backend chip --readout spikes` (commit `792f6e0`) | dev kit |
 | `xylo/realtime_chip_50percent_volume/` | `xylo_realtime_all.sh --spl-cal 83 --note "paplay, 20 cm, dBA"`, with the sink at 50 % and the speaker 20 cm from the dev kit (commit `aca5b85`); the sessions were written to `data/xylo/` and gathered into this folder | dev kit and speaker in a room |
+
+**The dataset pipeline** (before `dataset_folds.h5`; run once, on the HPC and here, between April and December 2026). In order:
+
+1. `process_sample_extraction.py`: onset-aligned 2.5 s Ruddy Kingfisher clips from `2sp_detect_forDaniel.csv` into `dataset.h5`. As committed it stops (`sys.exit()`) after listing the recordings not yet extracted; the extraction loop below it is what ran.
+2. `process_quality_check_gui.ipynb`: hand ratings 0–3 of a random subset of those clips.
+3. `process_make_dataset.py`: `dataset_split.h5`, the rated clips.
+4. `process_birdnet_survey.py` (birdnet environment): BirdNET over the whole archive, `all_detections.csv`.
+5. `process_validation_dataset.py`: species clips from the survey, `dataset_validation.h5`.
+6. `process_add_negatives_to_split.py`: `dataset_split_negatives.h5`.
+7. `process_context_negatives.py --append-to data/dataset_split_negatives.h5 --out-split data/dataset_split_context.h5`: the context negatives.
+8. `process_species_weights.py` (command in the table above): `species_weights.json`.
+9. `process_build_dataset.py`: `dataset_folds.h5`.
+
+`dataset_provenance.py` prints the counts at each stage. Steps 1 and 3 were written for the package's earlier name, `xylo`; on 2026-12-22 their imports were changed to `birdcalledge`, nothing else.
+
+**Code not on this branch.** Every model version, experiment and diagnostic that did not produce a result in the paper was removed on 2026-12-22 (v3 to v17, the bakeoff, the early deployment and XyloSim checks, exploratory plots). Git tag `development-history` holds the repository as it was before; `git checkout development-history` brings it back. Docstrings that mention a script no longer here refer to that tag.
 
 **Steps.** Times are on the workstation here.
 

@@ -5,7 +5,7 @@ Created on Wed Apr  1 14:30:57 2026
 @author: Daniel
 """
 
-import xylo
+import birdcalledge
 
 import os
 import sys
@@ -45,7 +45,7 @@ dataset_path = r'/flash/FukaiU/danielmk/dataset.h5'
 
 dataset = tables.open_file(dataset_path, mode='r+')
 
-detections = pd.read_csv(xylo.Config.okeon_bucket / "2sp_detect_forDaniel.csv")
+detections = pd.read_csv(birdcalledge.Config.okeon_bucket / "2sp_detect_forDaniel.csv")
 
 all_files = detections[(detections['Confidence'] >= CONFIDENCE_THRESHOLD) & (detections['Species_Name'] == SPECIES)]['Filename'].unique()
 
@@ -65,11 +65,11 @@ durations = []
 for curr_file in unprocessed_files:
     curr_detections = detections[(detections['Filename'] == curr_file) & (detections['Confidence'] >= CONFIDENCE_THRESHOLD)]
     
-    merged_intervals = xylo.features.merge_intervals_pandas(curr_detections)
+    merged_intervals = birdcalledge.features.merge_intervals_pandas(curr_detections)
     
     location, date, number = curr_file.split('_')
     
-    audio, sr = librosa.load(xylo.Config.okeon_bucket / location / date[:4] / curr_file, duration=60, sr=None)
+    audio, sr = librosa.load(birdcalledge.Config.okeon_bucket / location / date[:4] / curr_file, duration=60, sr=None)
     
     target_dur_idx = target_dur * sr
     
@@ -78,7 +78,7 @@ for curr_file in unprocessed_files:
         end_idx = int(row['Time_End'] * sr)
         interval_audio = audio[start_idx: end_idx]
         
-        filtered_audio = xylo.features.bandpass_filter(interval_audio, sr, F_LOW, F_HIGH, order=BANDPASS_ORDER)
+        filtered_audio = birdcalledge.features.bandpass_filter(interval_audio, sr, F_LOW, F_HIGH, order=BANDPASS_ORDER)
 
         analytic_audio = hilbert(filtered_audio)
 
@@ -87,9 +87,9 @@ for curr_file in unprocessed_files:
         smooth_samples = max(1, int(SMOOTH_MS * 1e-3 * sr))
         env_smooth = uniform_filter1d(env_audio, size=smooth_samples, mode="nearest")
 
-        thr = xylo.features.robust_threshold(env_smooth, k=THRESHOLD_K)
+        thr = birdcalledge.features.robust_threshold(env_smooth, k=THRESHOLD_K)
         
-        on_idx, off_idx = xylo.features.detect_regions_single(
+        on_idx, off_idx = birdcalledge.features.detect_regions_single(
             env_smooth, thr)
         
         if not on_idx or not off_idx:
@@ -120,7 +120,7 @@ for curr_file in unprocessed_files:
         
         spikes = TSEvent.from_raster(out_external, dt=dt_s)
         
-        xylo.datastructure.append_sample(
+        birdcalledge.datastructure.append_sample(
             dataset,
             call_dur,
             row['Confidence'],
