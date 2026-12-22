@@ -107,7 +107,7 @@ On 2026-12-21 every step marked **rerun** was run again from its script's defaul
 
 **The dataset pipeline** (before `dataset_folds.h5`; run once, on the HPC and here, between April and December 2026). In order:
 
-1. `process_sample_extraction.py`: onset-aligned 2.5 s Ruddy Kingfisher clips from `2sp_detect_forDaniel.csv` into `dataset.h5`. As committed it stops (`sys.exit()`) after listing the recordings not yet extracted; the extraction loop below it is what ran.
+1. `process_sample_extraction.py`: onset-aligned 2.5 s Ruddy Kingfisher clips from `2sp_detect_forDaniel.csv` into `dataset.h5`. It skips recordings already in `dataset.h5`, so it resumes where a run stopped. (A stray `sys.exit()` before the extraction loop was removed on 2026-12-22.)
 2. `process_quality_check_gui.ipynb`: hand ratings 0–3 of a random subset of those clips.
 3. `process_make_dataset.py`: `dataset_split.h5`, the rated clips.
 4. `process_birdnet_survey.py` (birdnet environment): BirdNET over the whole archive, `all_detections.csv`.

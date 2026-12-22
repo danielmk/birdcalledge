@@ -58,8 +58,6 @@ mask = ~np.isin(all_files, processed_files)
 # Use the mask to filter array_a
 unprocessed_files = all_files[mask]
 
-sys.exit()
-
 durations = []
 
 for curr_file in unprocessed_files:
